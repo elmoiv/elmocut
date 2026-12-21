@@ -151,9 +151,31 @@ def test_build_arp_packets():
 
 def test_is_same_segment():
     d = _make_divert()
+    d.my_ip = '192.168.1.5'
     reply = Ether(src='11:22:33:44:55:66') / ARP(op=2, hwsrc='11:22:33:44:55:66', psrc='192.168.1.20')
-    with patch('networking.diverter.srp', return_value=([(None, reply)], [])):
+    seen_probes = []
+
+    def fake_srp_ok(probe, iface=None, timeout=1.5, verbose=0):
+        seen_probes.append(probe)
+        return [(None, reply)], []
+
+    with patch('networking.diverter.srp', side_effect=fake_srp_ok):
         assert d.is_same_segment(timeout=0.1) is True
+    assert seen_probes[0][ARP].psrc == '192.168.1.5'
+
+    # Broadcast missed, unicast fallback succeeds
+    seen_probes.clear()
+
+    def fake_srp_unicast(probe, iface=None, timeout=1.5, verbose=0):
+        seen_probes.append(probe)
+        if probe[Ether].dst.upper() == 'FF:FF:FF:FF:FF:FF':
+            return [], []
+        return [(None, reply)], []
+
+    with patch('networking.diverter.srp', side_effect=fake_srp_unicast):
+        assert d.is_same_segment(timeout=0.1) is True
+    assert len(seen_probes) == 2
+    assert seen_probes[1][Ether].dst.upper() == '11:22:33:44:55:66'
 
     wrong_mac = Ether(src='de:ad:be:ef:00:00') / ARP(op=2, hwsrc='de:ad:be:ef:00:00', psrc='192.168.1.20')
     with patch('networking.diverter.srp', return_value=([(None, wrong_mac)], [])):

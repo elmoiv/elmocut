@@ -18,6 +18,7 @@ from scapy.all import (
     Raw,
     TCP,
     UDP,
+    get_if_addr,
     get_if_hwaddr,
     sendp,
     srp,
@@ -147,6 +148,7 @@ class ElmoDivert:
         victim_mac: str = None,
         router_mac: str = None,
         my_mac: str = None,
+        my_ip: str = None,
         victim_ipv6_addrs: list[str] = None,
         gateway_ipv6_addrs: list[str] = None,
         callback=None  # Callback(hostname: str | None, protocol: str | None) -> None
@@ -158,6 +160,7 @@ class ElmoDivert:
         self.victim_mac = victim_mac
         self.router_mac = router_mac
         self.my_mac = my_mac
+        self.my_ip = my_ip
         self.victim_ipv6_addrs = list(victim_ipv6_addrs or [])
         self.gateway_ipv6_addrs = list(gateway_ipv6_addrs or [])
         self.callback = callback or (lambda h, p: None)
@@ -529,27 +532,45 @@ class ElmoDivert:
     def is_same_segment(self, timeout: float = 1.5) -> bool:
         """
         Pre-flight check: verify the victim responds on the local L2 segment
-        (via ARP for IPv4, or ICMPv6 Neighbor Solicitation for IPv6-only devices).
+        (via ARP for IPv4 with broadcast + unicast fallback, or ICMPv6 Neighbor
+        Solicitation for IPv6-only devices).
         """
         if not self.my_mac:
             self.my_mac = get_if_hwaddr(self.interface)
 
         if _is_valid_ipv4(self.victim_ip):
-            probe = Ether(dst='FF:FF:FF:FF:FF:FF') / ARP(
-                op=1, hwsrc=self.my_mac, pdst=self.victim_ip
-            )
-            try:
-                answered, _ = srp(probe, iface=self.interface, timeout=timeout, verbose=0)
-            except Exception as e:
-                print(f"[is_same_segment] probe failed: {e}")
-                return False
+            src_ip = self.my_ip
+            if not _is_valid_ipv4(src_ip):
+                try:
+                    cand = get_if_addr(self.interface)
+                    if _is_valid_ipv4(cand) and not cand.startswith('127.'):
+                        src_ip = cand
+                except Exception:
+                    src_ip = None
 
-            for _, reply in answered:
-                replying_mac = reply[ARP].hwsrc.upper()
-                if self.victim_mac and replying_mac == self.victim_mac.upper():
-                    return True
-                if not self.victim_mac:
-                    return True
+            arp_kwargs = {'op': 1, 'hwsrc': self.my_mac, 'pdst': self.victim_ip}
+            if _is_valid_ipv4(src_ip):
+                arp_kwargs['psrc'] = src_ip
+
+            probes = [Ether(dst='FF:FF:FF:FF:FF:FF') / ARP(**arp_kwargs)]
+            if self.victim_mac and self.victim_mac.upper() != 'FF:FF:FF:FF:FF:FF':
+                probes.append(Ether(dst=self.victim_mac) / ARP(**arp_kwargs))
+
+            for probe in probes:
+                try:
+                    answered, _ = srp(probe, iface=self.interface, timeout=timeout, verbose=0)
+                except Exception as e:
+                    print(f"[is_same_segment] probe failed: {e}")
+                    return False
+
+                for _, reply in answered:
+                    if not reply.haslayer(ARP):
+                        continue
+                    replying_mac = reply[ARP].hwsrc.upper()
+                    if self.victim_mac and replying_mac == self.victim_mac.upper():
+                        return True
+                    if not self.victim_mac:
+                        return True
             return False
 
         # IPv6-only probe via ICMPv6 Neighbor Solicitation
