@@ -4,7 +4,18 @@ import shlex
 import threading
 from time import sleep
 
-from scapy.all import arping, sniff, DHCP, BOOTP, Ether
+from scapy.all import (
+    ARP,
+    AsyncSniffer,
+    BOOTP,
+    DHCP,
+    Ether,
+    ICMPv6ND_NA,
+    ICMPv6ND_NS,
+    IPv6,
+    arping,
+    sniff,
+)
 
 from networking.nicknames import Nicknames
 from tools.utils import (
@@ -61,6 +72,9 @@ class Scanner:
         self.scan_networks = []
         self._ping_discovered = {}
         self.dhcp_sniffer = None
+        self.dhcp_hostnames = {}
+        self._live_discovered = {}
+        self.live_discovery = None
         self.ips = []
         self.me = {}
         self.perfix = None
@@ -243,9 +257,12 @@ class Scanner:
             seen_macs.add(mac)
             v6_only_pending.append((pick_preferred_ipv6(v6_addrs), mac, v6_addrs))
 
-        dhcp_hostnames = getattr(self.dhcp_sniffer, 'hostnames', None)
+        dhcp_hostnames = dict(self.dhcp_hostnames)
+        sniffer_hostnames = getattr(self.dhcp_sniffer, 'hostnames', None)
+        if sniffer_hostnames:
+            dhcp_hostnames.update(sniffer_hostnames)
         resolve_pairs = [(ip, mac) for ip, mac, _v6 in pending] + [(v6, mac) for v6, mac, _v6s in v6_only_pending]
-        hostnames_map = resolve_hostnames_batch(resolve_pairs, dhcp_hostnames=dhcp_hostnames)
+        hostnames_map = resolve_hostnames_batch(resolve_pairs, dhcp_hostnames=dhcp_hostnames or None)
 
         for ip, mac, v6_addrs in pending:
             self.devices.append(
@@ -293,6 +310,7 @@ class Scanner:
 
         # Re-create devices old ips dict (only for IPv4-capable devices)
         self.old_ips = {d.mac: d.ip for d in self.devices if d.ip != '-'}
+        self._live_discovered.clear()
 
         self.add_me()
         self.add_router()
@@ -521,6 +539,237 @@ class Scanner:
         terminal(CMD_PING_DEVICE(ip), decode=False, quiet=True)
         with self.__ping_lock:
             self.__ping_done += 1
+
+    def start_live_discovery(self, callback):
+        """Start passive background discovery (ARP / NDP / DHCP)."""
+        if self.live_discovery is not None:
+            self.live_discovery.stop()
+        self.live_discovery = LiveDeviceDiscovery(self, on_device_callback=callback)
+        self.live_discovery.start()
+
+    def stop_live_discovery(self):
+        """Stop passive background discovery if running."""
+        if self.live_discovery is not None:
+            self.live_discovery.stop()
+            self.live_discovery = None
+
+
+class LiveDeviceDiscovery:
+    """
+    Passively listens for ARP, ICMPv6 Neighbor Discovery (NS/NA), and DHCP
+    traffic on the active interface and immediately reports newly seen devices
+    (or newly learned IPv4/IPv6/hostname details for existing devices).
+    """
+
+    def __init__(self, scanner: Scanner, on_device_callback=None):
+        self.scanner = scanner
+        self.on_device_callback = on_device_callback or (lambda dev, is_new: None)
+        self._sniffer = None
+        self._lock = threading.Lock()
+        self._running = False
+
+    def start(self):
+        iface_name = self.scanner.iface.name if self.scanner.iface else 'NULL'
+        if not iface_name or iface_name == 'NULL':
+            return
+        with self._lock:
+            if self._running:
+                return
+            try:
+                self._sniffer = AsyncSniffer(
+                    filter='arp or icmp6 or (udp and (port 67 or port 68))',
+                    prn=self._handle_packet,
+                    store=0,
+                    iface=iface_name,
+                )
+                self._sniffer.start()
+                self._running = True
+                print(f'[LiveDiscovery] Started passive discovery on {iface_name}')
+            except (PermissionError, OSError) as e:
+                self._sniffer = None
+                self._running = False
+                print(f'[LiveDiscovery] Could not start passive discovery ({e})')
+            except Exception as e:
+                self._sniffer = None
+                self._running = False
+                print(f'[LiveDiscovery] Startup error: {e}')
+
+    def stop(self):
+        with self._lock:
+            sniffer = self._sniffer
+            self._sniffer = None
+            self._running = False
+        if sniffer is not None:
+            try:
+                sniffer.stop()
+            except Exception:
+                pass
+            print('[LiveDiscovery] Stopped passive discovery')
+
+    def _is_ignored(self, ip: str | None, mac: str) -> bool:
+        if not mac or mac in ('', _ZERO_MAC, GLOBAL_MAC):
+            return True
+        if self.scanner.my_mac and mac == self.scanner.my_mac:
+            return True
+        if self.scanner.router_mac and self.scanner.router_mac != GLOBAL_MAC and mac == self.scanner.router_mac:
+            return True
+        if ip:
+            if ip == self.scanner.my_ip or ip == self.scanner.router_ip:
+                return True
+        return False
+
+    def _in_subnet(self, ip: str) -> bool:
+        if self.scanner.network is None:
+            return True
+        try:
+            return ipaddress.IPv4Address(ip) in self.scanner.network
+        except ValueError:
+            return False
+
+    def _handle_packet(self, pkt):
+        ip = None
+        mac = None
+        ipv6_addr = None
+        dhcp_hostname = None
+
+        try:
+            if pkt.haslayer(ARP):
+                raw_ip = str(pkt[ARP].psrc or '').strip()
+                raw_mac = good_mac(pkt[ARP].hwsrc)
+                if not _is_valid_ipv4(raw_ip) or raw_ip == '0.0.0.0':
+                    return
+                if not self._in_subnet(raw_ip):
+                    return
+                ip, mac = raw_ip, raw_mac
+
+            elif pkt.haslayer(DHCP) and pkt.haslayer(Ether):
+                mac = good_mac(pkt[Ether].src)
+                opts = {
+                    opt[0]: opt[1]
+                    for opt in pkt[DHCP].options
+                    if isinstance(opt, tuple) and len(opt) >= 2
+                }
+                raw_host = opts.get('hostname')
+                if raw_host:
+                    if isinstance(raw_host, bytes):
+                        raw_host = raw_host.decode('utf-8', errors='ignore')
+                    dhcp_hostname = str(raw_host).strip() or None
+                    if dhcp_hostname and mac and mac not in (_ZERO_MAC, GLOBAL_MAC):
+                        self.scanner.dhcp_hostnames[mac] = dhcp_hostname
+
+                req_ip = opts.get('requested_addr')
+                if req_ip and _is_valid_ipv4(str(req_ip)) and str(req_ip) != '0.0.0.0':
+                    ip = str(req_ip)
+                elif pkt.haslayer(BOOTP):
+                    for candidate in (pkt[BOOTP].yiaddr, pkt[BOOTP].ciaddr):
+                        cand_str = str(candidate or '').strip()
+                        if _is_valid_ipv4(cand_str) and cand_str != '0.0.0.0':
+                            ip = cand_str
+                            break
+                if ip and not self._in_subnet(ip):
+                    ip = None
+
+            elif (pkt.haslayer(ICMPv6ND_NS) or pkt.haslayer(ICMPv6ND_NA)) and pkt.haslayer(Ether) and pkt.haslayer(IPv6):
+                mac = good_mac(pkt[Ether].src)
+                src_v6 = str(pkt[IPv6].src or '').strip()
+                if not src_v6 or src_v6 == '::' or src_v6.lower().startswith('ff'):
+                    return
+                ipv6_addr = src_v6
+            else:
+                return
+        except Exception:
+            return
+
+        if not mac or self._is_ignored(ip, mac):
+            return
+        if not ip and not ipv6_addr:
+            return
+
+        self._process_candidate(ip, mac, ipv6_addr=ipv6_addr, dhcp_hostname=dhcp_hostname)
+
+    def _resolve_hostname_async(self, device: Device, target_ip: str):
+        def _worker():
+            try:
+                resolved = get_hostname(
+                    target_ip,
+                    dhcp_hostnames=self.scanner.dhcp_hostnames,
+                    mac=device.mac,
+                )
+            except Exception:
+                return
+            if resolved and resolved != '-' and device.hostname == '-':
+                device.hostname = resolved
+                try:
+                    self.on_device_callback(device, False)
+                except Exception:
+                    pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _process_candidate(self, ip, mac, ipv6_addr=None, dhcp_hostname=None):
+        new_device = None
+        updated_device = None
+        resolve_target = None
+
+        with self._lock:
+            existing = next((d for d in self.scanner.devices if d.mac == mac), None)
+            if existing is None:
+                existing = self.scanner._live_discovered.get(mac)
+
+            if existing is not None:
+                changed = False
+                if ip and existing.ip != ip and (existing.ip == '-' or self._in_subnet(ip)):
+                    existing.ip = ip
+                    self.scanner.old_ips[mac] = ip
+                    changed = True
+                if ipv6_addr and ipv6_addr not in existing.ipv6_addrs:
+                    existing.ipv6_addrs.append(ipv6_addr)
+                    existing.ipv6 = pick_preferred_ipv6(existing.ipv6_addrs)
+                    changed = True
+                if dhcp_hostname and (not existing.hostname or existing.hostname == '-'):
+                    existing.hostname = dhcp_hostname
+                    changed = True
+                if changed:
+                    updated_device = existing
+            elif mac not in self.scanner._live_discovered:
+                v6_addrs = [ipv6_addr] if ipv6_addr else []
+                v6_pref = pick_preferred_ipv6(v6_addrs) if v6_addrs else '-'
+                try:
+                    nickname = Nicknames().get_name(mac)
+                except Exception:
+                    nickname = '-'
+                new_device = Device(
+                    ip=ip or '-',
+                    ipv6=v6_pref,
+                    ipv6_addrs=v6_addrs,
+                    mac=mac,
+                    vendor=get_vendor(mac),
+                    dtype=DeviceType.USER,
+                    hostname=dhcp_hostname or '-',
+                    name=nickname,
+                    admin=False,
+                )
+                self.scanner._live_discovered[mac] = new_device
+                if ip:
+                    self.scanner.old_ips[mac] = ip
+                if new_device.hostname == '-':
+                    resolve_target = ip or ipv6_addr
+
+        if updated_device is not None:
+            try:
+                self.on_device_callback(updated_device, False)
+            except Exception:
+                pass
+            return
+
+        if new_device is not None:
+            print(f'[LiveDiscovery] New device: {new_device.ip if new_device.ip != "-" else new_device.ipv6} ({mac})')
+            try:
+                self.on_device_callback(new_device, True)
+            except Exception:
+                pass
+            if resolve_target:
+                self._resolve_hostname_async(new_device, resolve_target)
 
 
 class DhcpSniffer:

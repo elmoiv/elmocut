@@ -29,7 +29,7 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         self.device: Device = None
         self.current_row = -1
         self.__nicknames = Nicknames()
-        self._watch_stats = {'total': 0, 'v4': 0, 'v6': 0, 'dns': 0, 'https': 0}
+        self._watch_stats = {'total': 0, 'v4': 0, 'v6': 0, 'dns': 0, 'https': 0, 'quic': 0}
 
         # Setup UI
         self.icon = icon
@@ -47,7 +47,7 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         # Compact toolbar above URL watch table (live filter, Clear, Export CSV)
         toolbar = QHBoxLayout()
         self.txtUrlFilter = QLineEdit(parent=self.groupBox_5)
-        self.txtUrlFilter.setPlaceholderText("Filter URLs, IPv4/IPv6, DNS, HTTPS, DoT...")
+        self.txtUrlFilter.setPlaceholderText("Filter URLs, IPv4/IPv6, DNS, HTTPS, QUIC, DoT...")
         self.txtUrlFilter.setClearButtonEnabled(True)
         self.txtUrlFilter.textChanged.connect(self.filter_urls)
 
@@ -92,7 +92,7 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         s = self._watch_stats
         self.lblWatchStats.setText(
             f"Total: {s['total']}  |  IPv4: {s['v4']}  |  IPv6: {s['v6']}  |  "
-            f"DNS: {s['dns']}  |  HTTPS: {s['https']}"
+            f"DNS: {s['dns']}  |  HTTPS: {s['https']}  |  QUIC: {s['quic']}"
         )
 
     def _row_matches_filter(self, row: int, query: str) -> bool:
@@ -111,7 +111,7 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
 
     def clear_urls(self):
         self.tableUrlWatch.setRowCount(0)
-        self._watch_stats = {'total': 0, 'v4': 0, 'v6': 0, 'dns': 0, 'https': 0}
+        self._watch_stats = {'total': 0, 'v4': 0, 'v6': 0, 'dns': 0, 'https': 0, 'quic': 0}
         self._update_stats_label()
 
     def export_urls_to_csv(self, filepath: str) -> int:
@@ -212,6 +212,8 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         is_dark = bool(self.elmocut.styleSheet())
         if proto_str.startswith('HTTPS'):
             return QColor('#3fb950' if is_dark else '#1a7f37')
+        if proto_str.startswith('QUIC'):
+            return QColor('#2dd4bf' if is_dark else '#0d9488')
         if proto_str.startswith('HTTP'):
             return QColor('#ffa657' if is_dark else '#bc4c00')
         if proto_str.startswith('DNS'):
@@ -266,6 +268,8 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
             self._watch_stats['dns'] += 1
         elif proto_str.startswith(('HTTPS', 'DoT')):
             self._watch_stats['https'] += 1
+        elif proto_str.startswith('QUIC'):
+            self._watch_stats['quic'] += 1
         self._update_stats_label()
 
         # Respect active live filter

@@ -113,11 +113,13 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
   - Displays device hostnames via reverse DNS, local hostname, DHCP sniffer, `avahi-resolve`, and NetBIOS NBSTAT (UDP/137).
   - Dual-stack ARP (IPv4) + NDP (`ICMPv6ND_NA`) spoofing and restoration on exit/stop.
   - Automatic dual-stack forwarding (including temporary `iptables`/`ip6tables` `FORWARD` rules on Linux so UFW does not drop sniffed traffic, and `accept_ra=2` for IPv6).
+- Live background device discovery (passively adds newly appearing devices via ARP, NDP, and DHCP without waiting for a manual scan).
 - Enhanced **URL / Traffic Watcher**:
   - MAC-based capture capturing both IPv4 and rotating IPv6 privacy addresses.
-  - Explicit **IPv4 / IPv6 labels** and DNS query types (`DNS (IPv4 · A)`, `DNS (IPv6 · AAAA)`, `HTTPS (IPv4)`, `HTTPS (IPv6)`, `HTTP (IPv4)`, `DoT (IPv6)`, etc.).
+  - Explicit **IPv4 / IPv6 labels** and DNS query types (`DNS (IPv4 · A)`, `DNS (IPv6 · AAAA)`, `HTTPS (IPv4)`, `HTTPS (IPv6)`, `QUIC (IPv4)`, `QUIC (IPv6)`, `HTTP (IPv4)`, `DoT (IPv6)`, etc.).
+  - Passive **QUIC / HTTP/3 Initial SNI extraction** (UDP 443, RFC 9001 v1 & RFC 9369 v2) without MITM or certificates.
   - Multi-segment TLS ClientHello reassembly (supports post-quantum ML-KEM/Kyber ClientHellos on modern iOS/macOS).
-  - Live filter bar, IPv4/IPv6/DNS/HTTPS counters, Clear button, and CSV export.
+  - Live filter bar, IPv4/IPv6/DNS/HTTPS/QUIC counters, Clear button, and CSV export.
   - Every field in both tables and the device window is copyable (single-click, `Ctrl+C`, right-click Copy Cell / Copy Row).
 - Switch between available network interfaces.
 - Re-kill devices that changed their IP during block.
@@ -126,8 +128,8 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
 
 ## Limitations
 - Requires administrator/root privileges (or `CAP_NET_RAW` + `CAP_NET_ADMIN` on Linux) for packet capture/injection and forwarding.
-- Encrypted transports (DoH, iCloud Private Relay, QUIC/UDP 443) hide inner hostnames.
-- Both scan types are manual.
+- Encrypted transports (DoH, iCloud Private Relay, ECH / Encrypted Client Hello) hide inner hostnames.
+- Active ARP and Ping scans are manual (passive background discovery automatically picks up newly active devices via ARP/NDP/DHCP).
 
 ## Download
 - GitHub:
@@ -253,14 +255,14 @@ Now run: `build_windows.bat`
 
 
 ## TODO
-* [ ] Work properly on any Windows language.
+* [x] ***Work properly on any Windows language.***
 * [ ] Control download and upload limit of connected devices.
 * [ ] Protect elmoCut user from other spoofers.
 * [x] ***Select between available interfaces.***
 * [x] ***Dump traffic from any device.***
 * [ ] Background live connection checker.
-* [ ] Background live devices discovery.
-* [ ] Extend scan for all subnet masks.
+* [x] ***Background live devices discovery.***
+* [x] ***Extend scan for all subnet masks.***
 
 ## Donation
 If you find this project helpful, you can give me a cup of coffee :) 

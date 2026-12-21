@@ -301,3 +301,109 @@ def test_start_and_stop_restores_arp_and_signals_callback():
     # Verify restoration packets (real router MAC -> victim, real victim MAC -> router)
     assert any(p[ARP].hwsrc.upper() == d.router_mac and p[ARP].psrc == d.gateway_ip for p in restore_packets)
     assert any(p[ARP].hwsrc.upper() == d.victim_mac and p[ARP].psrc == d.victim_ip for p in restore_packets)
+
+
+def _encode_varint(value: int) -> bytes:
+    if value < 64:
+        return bytes([value])
+    if value < 16384:
+        return (0x4000 | value).to_bytes(2, 'big')
+    if value < 1073741824:
+        return (0x80000000 | value).to_bytes(4, 'big')
+    return (0xC000000000000000 | value).to_bytes(8, 'big')
+
+
+def _build_quic_initial_packet(
+    dcid: bytes,
+    crypto_chunks: list[tuple[int, bytes]],
+    version: int = 0x00000001,
+    pn: int = 1,
+    pn_len: int = 2,
+) -> bytes:
+    """Build a valid encrypted QUIC v1/v2 Initial packet containing CRYPTO frames."""
+    from Crypto.Cipher import AES
+    from networking.quic import _QUIC_VERSIONS, _hkdf_expand_label, _hkdf_extract
+
+    salt, initial_type, key_label, iv_label, hp_label = _QUIC_VERSIONS[version]
+    initial_secret = _hkdf_extract(salt, dcid)
+    client_secret = _hkdf_expand_label(initial_secret, b'client in', b'', 32)
+    key = _hkdf_expand_label(client_secret, key_label, b'', 16)
+    iv = _hkdf_expand_label(client_secret, iv_label, b'', 12)
+    hp = _hkdf_expand_label(client_secret, hp_label, b'', 16)
+
+    plaintext = b''
+    for offset, chunk in crypto_chunks:
+        plaintext += b'\x06' + _encode_varint(offset) + _encode_varint(len(chunk)) + chunk
+    # Ensure at least 20 bytes after pn_offset for header protection sample
+    min_pt = max(0, 20 - pn_len - 16)
+    if len(plaintext) < min_pt:
+        plaintext += b'\x00' * (min_pt - len(plaintext))
+
+    pn_bytes = pn.to_bytes(pn_len, 'big')
+    first_byte = 0xC0 | (initial_type << 4) | (pn_len - 1)
+    payload_len = pn_len + len(plaintext) + 16
+    header_prefix = (
+        bytes([first_byte])
+        + version.to_bytes(4, 'big')
+        + bytes([len(dcid)]) + dcid
+        + b'\x00'  # scid len = 0
+        + b'\x00'  # token len = 0
+        + _encode_varint(payload_len)
+    )
+    aad = header_prefix + pn_bytes
+
+    nonce_arr = bytearray(iv)
+    pn_full = pn.to_bytes(12, 'big')
+    for i in range(12):
+        nonce_arr[i] ^= pn_full[i]
+    cipher = AES.new(key, AES.MODE_GCM, nonce=bytes(nonce_arr))
+    cipher.update(aad)
+    ciphertext, tag = cipher.encrypt_and_digest(plaintext)
+    enc = ciphertext + tag
+
+    sample = (pn_bytes + enc)[4:20]
+    mask = AES.new(hp, AES.MODE_ECB).encrypt(sample)
+    protected_first = first_byte ^ (mask[0] & 0x0F)
+    protected_pn = bytes(pn_bytes[i] ^ mask[1 + i] for i in range(pn_len))
+    return bytes([protected_first]) + header_prefix[1:] + protected_pn + enc
+
+
+def test_quic_v1_v2_and_split_initial_extraction():
+    from scapy.all import IPv6
+    from networking.quic import extract_quic_sni
+
+    hello_v1 = _build_tls_client_hello('www.youtube.com')[5:]  # raw handshake (strip TLS record hdr)
+    pkt_v1_bytes = _build_quic_initial_packet(b'\x01\x02\x03\x04\x05\x06\x07\x08', [(0, hello_v1)], version=0x00000001)
+    assert extract_quic_sni(pkt_v1_bytes) == 'www.youtube.com'
+
+    hello_v2 = _build_tls_client_hello('cloudflare.com')[5:]
+    pkt_v2_bytes = _build_quic_initial_packet(b'\xaa\xbb\xcc\xdd\xee\xff\x11\x22', [(0, hello_v2)], version=0x6b3343cf)
+    assert extract_quic_sni(pkt_v2_bytes) == 'cloudflare.com'
+
+    # Malformed / non-QUIC UDP 443 payloads return None cleanly
+    assert extract_quic_sni(b'') is None
+    assert extract_quic_sni(b'\x00' * 50) is None
+    assert extract_quic_sni(b'\xC0\x00\x00\x00\x99' + b'\x00' * 50) is None
+
+    # End-to-end through ElmoDivert._process_packet (IPv4 v1, IPv6 v2, split CRYPTO)
+    captured = []
+    d = _make_divert(callback=lambda h, p: captured.append((h, p)))
+
+    d._process_packet(IP(src='192.168.1.20', dst='142.250.185.14') / UDP(dport=443) / Raw(load=pkt_v1_bytes))
+    d._process_packet(IPv6(src='2a02::20', dst='2606:4700::1') / UDP(dport=443) / Raw(load=pkt_v2_bytes))
+
+    split_hello = _build_tls_client_hello('split-quic.example.org')[5:]
+    dcid_split = b'\x10\x20\x30\x40\x50\x60\x70\x80'
+    split_p1 = _build_quic_initial_packet(dcid_split, [(0, split_hello[:30])], pn=1)
+    split_p2 = _build_quic_initial_packet(dcid_split, [(30, split_hello[30:])], pn=2)
+    d._process_packet(IP(src='192.168.1.20', dst='1.2.3.4') / UDP(dport=443) / Raw(load=split_p1))
+    d._process_packet(IP(src='192.168.1.20', dst='1.2.3.4') / UDP(dport=443) / Raw(load=split_p2))
+
+    # Non-QUIC garbage packet on UDP 443 does not raise or emit
+    d._process_packet(IP(src='192.168.1.20', dst='1.2.3.4') / UDP(dport=443) / Raw(load=b'not-quic-data'))
+
+    assert captured == [
+        ('www.youtube.com', 'QUIC (IPv4)'),
+        ('cloudflare.com', 'QUIC (IPv6)'),
+        ('split-quic.example.org', 'QUIC (IPv4)'),
+    ]

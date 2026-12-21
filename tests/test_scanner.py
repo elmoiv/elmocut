@@ -269,3 +269,61 @@ def test_dhcp_sniffer_handle_packet():
     pkt = Ether(src='aa:bb:cc:11:22:33') / DHCP(options=[('hostname', b'my-laptop'), 'end'])
     sniffer._handle_packet(pkt)
     assert sniffer.hostnames['AA:BB:CC:11:22:33'] == 'my-laptop'
+
+
+def test_live_device_discovery_arp_dhcp_and_ndp(isolate_settings):
+    from scapy.all import ARP, ICMPv6ND_NS, IPv6
+    from networking.scanner import LiveDeviceDiscovery
+
+    s, _ = _make_scanner(my_ip='192.168.1.5', router_ip='192.168.1.1', cidr='192.168.1.0/24')
+    events = []
+    ld = LiveDeviceDiscovery(s, on_device_callback=lambda dev, is_new: events.append((dev, is_new)))
+
+    with patch('networking.scanner.get_vendor', return_value='TestVendor'), \
+         patch.object(ld, '_resolve_hostname_async'):
+        # Ignored: self, router, 0.0.0.0, out-of-subnet
+        ld._handle_packet(Ether(src=s.my_mac) / ARP(op=1, psrc='192.168.1.5', hwsrc=s.my_mac, pdst='192.168.1.1'))
+        ld._handle_packet(Ether(src=s.router_mac) / ARP(op=1, psrc='192.168.1.1', hwsrc=s.router_mac, pdst='192.168.1.5'))
+        ld._handle_packet(Ether(src='11:22:33:44:55:00') / ARP(op=1, psrc='0.0.0.0', hwsrc='11:22:33:44:55:00', pdst='192.168.1.50'))
+        ld._handle_packet(Ether(src='11:22:33:44:55:01') / ARP(op=1, psrc='10.0.0.50', hwsrc='11:22:33:44:55:01', pdst='10.0.0.1'))
+        assert events == []
+
+        # New device via ARP request
+        ld._handle_packet(Ether(src='11:22:33:44:55:66') / ARP(op=1, psrc='192.168.1.42', hwsrc='11:22:33:44:55:66', pdst='192.168.1.1'))
+        assert len(events) == 1
+        dev, is_new = events[0]
+        assert is_new is True
+        assert dev.ip == '192.168.1.42'
+        assert dev.mac == '11:22:33:44:55:66'
+        assert dev.vendor == 'TestVendor'
+
+        # Duplicate ARP burst is ignored
+        ld._handle_packet(Ether(src='11:22:33:44:55:66') / ARP(op=1, psrc='192.168.1.42', hwsrc='11:22:33:44:55:66', pdst='192.168.1.1'))
+        assert len(events) == 1
+
+        # DHCP packet updates hostname of existing device
+        s.devices.append(dev)
+        dhcp_pkt = Ether(src='11:22:33:44:55:66') / DHCP(options=[('hostname', b'pixel-9'), ('requested_addr', '192.168.1.42'), 'end'])
+        ld._handle_packet(dhcp_pkt)
+        assert len(events) == 2
+        assert events[1][1] is False
+        assert dev.hostname == 'pixel-9'
+        assert s.dhcp_hostnames['11:22:33:44:55:66'] == 'pixel-9'
+
+        # ICMPv6 NS enriches existing IPv4 device with IPv6 address
+        ns_existing = Ether(src='11:22:33:44:55:66') / IPv6(src='fe80::42', dst='ff02::1') / ICMPv6ND_NS(tgt='fe80::1')
+        ld._handle_packet(ns_existing)
+        assert len(events) == 3
+        assert events[2][1] is False
+        assert 'fe80::42' in dev.ipv6_addrs
+        assert dev.ipv6 == 'fe80::42'
+
+        # ICMPv6 NS from unknown MAC adds IPv6-only device
+        ns_new = Ether(src='aa:bb:cc:dd:ee:77') / IPv6(src='2a02::77', dst='ff02::1') / ICMPv6ND_NS(tgt='fe80::1')
+        ld._handle_packet(ns_new)
+        assert len(events) == 4
+        v6_dev, v6_is_new = events[3]
+        assert v6_is_new is True
+        assert v6_dev.ip == '-'
+        assert v6_dev.ipv6 == '2a02::77'
+        assert v6_dev.mac == 'AA:BB:CC:DD:EE:77'

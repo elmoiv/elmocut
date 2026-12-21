@@ -5,3 +5,4 @@ pyperclip>=1.8.2
 scapy>=2.6.0
 manuf>=1.1.5
 requests>=2.31.0
+pycryptodome>=3.19.0

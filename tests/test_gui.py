@@ -186,6 +186,7 @@ def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings)
 
     def bg_emit():
         dev_win.on_device_watched('kernel.org', 'HTTPS (IPv6)')
+        dev_win.on_device_watched('www.youtube.com', 'QUIC (IPv4)')
         dev_win.on_device_watched('example.com', 'DNS (IPv4 · A)')
         dev_win.on_device_watched(None, None)
 
@@ -194,32 +195,37 @@ def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings)
     t.join(timeout=2)
     qapp.processEvents()
 
-    assert dev_win.tableUrlWatch.rowCount() == 2
+    assert dev_win.tableUrlWatch.rowCount() == 3
     assert dev_win.tableUrlWatch.item(0, 1).text() == 'DNS (IPv4 · A)'
     assert dev_win.tableUrlWatch.item(0, 2).text() == 'example.com'
-    assert dev_win.tableUrlWatch.item(1, 1).text() == 'HTTPS (IPv6)'
-    assert dev_win.tableUrlWatch.item(1, 2).text() == 'kernel.org'
-    # Distinct colors per protocol type
+    assert dev_win.tableUrlWatch.item(1, 1).text() == 'QUIC (IPv4)'
+    assert dev_win.tableUrlWatch.item(1, 2).text() == 'www.youtube.com'
+    assert dev_win.tableUrlWatch.item(2, 1).text() == 'HTTPS (IPv6)'
+    assert dev_win.tableUrlWatch.item(2, 2).text() == 'kernel.org'
+    # Distinct colors per protocol type (including QUIC)
     dns_color = dev_win.tableUrlWatch.item(0, 1).foreground().color()
-    https_color = dev_win.tableUrlWatch.item(1, 1).foreground().color()
+    quic_color = dev_win.tableUrlWatch.item(1, 1).foreground().color()
+    https_color = dev_win.tableUrlWatch.item(2, 1).foreground().color()
     http_color = dev_win._protocol_color('HTTP (IPv4)')
     dot_color = dev_win._protocol_color('DoT (IPv6)')
-    assert len({dns_color.name(), https_color.name(), http_color.name(), dot_color.name()}) == 4
+    assert len({dns_color.name(), quic_color.name(), https_color.name(), http_color.name(), dot_color.name()}) == 5
     assert dev_win.btnStopWatch.isEnabled() is False
     assert dev_win.btnStartWatch.isEnabled() is True
 
-    # Stats counter reflects IPv4/IPv6/DNS/HTTPS counts
+    # Stats counter reflects IPv4/IPv6/DNS/HTTPS/QUIC counts
     stats_text = dev_win.lblWatchStats.text()
-    assert 'Total: 2' in stats_text
-    assert 'IPv4: 1' in stats_text
+    assert 'Total: 3' in stats_text
+    assert 'IPv4: 2' in stats_text
     assert 'IPv6: 1' in stats_text
     assert 'DNS: 1' in stats_text
     assert 'HTTPS: 1' in stats_text
+    assert 'QUIC: 1' in stats_text
 
     # Live URL filter hides non-matching rows
     dev_win.txtUrlFilter.setText('IPv6')
     assert dev_win.tableUrlWatch.isRowHidden(0) is True
-    assert dev_win.tableUrlWatch.isRowHidden(1) is False
+    assert dev_win.tableUrlWatch.isRowHidden(1) is True
+    assert dev_win.tableUrlWatch.isRowHidden(2) is False
     dev_win.txtUrlFilter.clear()
     assert dev_win.tableUrlWatch.isRowHidden(0) is False
 
@@ -227,14 +233,15 @@ def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings)
     csv_path = isolate_settings['cfg_dir'] / 'export.csv'
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     exported = dev_win.export_urls_to_csv(str(csv_path))
-    assert exported == 2
+    assert exported == 3
     csv_text = csv_path.read_text(encoding='utf-8')
     assert 'Timestamp,Protocol,Hostname' in csv_text
     assert 'HTTPS (IPv6)' in csv_text
+    assert 'QUIC (IPv4)' in csv_text
     assert 'DNS (IPv4 · A)' in csv_text
 
     # Clicking URL table cell copies it to clipboard
-    dev_win.copy_url_cell(1, 2)
+    dev_win.copy_url_cell(2, 2)
     assert QApplication.clipboard().text() == 'kernel.org'
 
     # Clear resets table and counters
@@ -377,3 +384,37 @@ def test_close_event_full_shutdown_without_sigterm(qapp, isolate_settings):
          patch('gui.main.force_close') as mock_fc:
         win.close()
     mock_fc.assert_called_once()
+
+
+def test_live_device_discovered_slot_inserts_and_updates(qapp, isolate_settings):
+    win, _ = _make_gui(qapp)
+    win.scanner.devices = _sample_devices()[:2]  # router + me
+    win.showDevices()
+    assert win.tableScan.rowCount() == 2
+
+    new_dev = Device(
+        ip='192.168.1.99', ipv6='-', ipv6_addrs=[],
+        mac='DE:AD:BE:EF:00:99', vendor='Espressif',
+        dtype=DeviceType.USER, hostname='-', name='-', admin=False,
+    )
+
+    def bg_discover():
+        win.on_live_device_discovered(new_dev, True)
+
+    t = threading.Thread(target=bg_discover)
+    t.start()
+    t.join(timeout=2)
+    qapp.processEvents()
+
+    assert len(win.scanner.devices) == 3
+    assert win.tableScan.rowCount() == 3
+    assert win.tableScan.item(2, 0).text() == '192.168.1.99'
+    assert '192.168.1.99' in win.lblleft.text()
+
+    # Subsequent update refreshes hostname in table without duplicating row
+    new_dev.hostname = 'esp-sensor.lan'
+    win.on_live_device_discovered(new_dev, False)
+    qapp.processEvents()
+    assert len(win.scanner.devices) == 3
+    assert win.tableScan.item(2, 5).text() == 'esp-sensor.lan'
+    win.tray_icon.hide()

@@ -1,3 +1,5 @@
+import ipaddress
+
 from PyQt6.QtWidgets import (
     QApplication,
     QLineEdit,
@@ -8,7 +10,7 @@ from PyQt6.QtWidgets import (
     QSystemTrayIcon,
 )
 from PyQt6.QtGui import QPixmap, QIcon, QAction, QFont, QKeySequence, QShortcut
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 
 from ui.ui_main import Ui_MainWindow
 
@@ -55,6 +57,8 @@ def force_close():
 
 
 class ElmoCut(QMainWindow, Ui_MainWindow):
+    device_discovered = pyqtSignal(object, bool)
+
     def __init__(self):
         super().__init__()
         self.icon = self.processIcon(app_icon)
@@ -92,6 +96,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
         self.update_thread = UpdateThread()
         self.update_thread.thread_finished.connect(self.UpdateThread_Reciever)
+
+        self.device_discovered.connect(self._on_device_discovered)
 
         # Initialize other sub-windows
         self.settings_window = Settings(self, self.icon)
@@ -306,6 +312,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.about_window.hide()
 
     def quit_all(self):
+        self.stop_live_discovery()
         self.stop_all_watching(wait=True)
         self.killer.unkill_all(restore=True)
         self.settings_window.close()
@@ -410,6 +417,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
             return
 
         # Full shutdown
+        self.stop_live_discovery()
         self.stop_all_watching(wait=True)
         self.killer.unkill_all(restore=True)
         self.settings_window.close()
@@ -557,6 +565,54 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
                     matched = True
                     break
             self.tableScan.setRowHidden(row, not matched)
+
+    def start_live_discovery(self):
+        """Start passive background discovery (ARP / NDP / DHCP)."""
+        self.scanner.start_live_discovery(self.on_live_device_discovered)
+
+    def stop_live_discovery(self):
+        """Stop passive background discovery."""
+        self.scanner.stop_live_discovery()
+
+    def on_live_device_discovered(self, device, is_new=True):
+        """Thread-safe callback invoked by LiveDeviceDiscovery."""
+        self.device_discovered.emit(device, bool(is_new))
+
+    def _on_device_discovered(self, device, is_new=True):
+        """GUI-thread slot to insert or refresh passively discovered devices."""
+        existing = next((d for d in self.scanner.devices if d.mac == device.mac), None)
+        if existing is None:
+            admin_devs = [d for d in self.scanner.devices if d.admin]
+            user_devs = [d for d in self.scanner.devices if not d.admin]
+            user_devs.append(device)
+
+            def _sort_key(d):
+                if d.ip and d.ip != '-':
+                    try:
+                        return (0, int(ipaddress.IPv4Address(d.ip)), d.mac)
+                    except ValueError:
+                        pass
+                return (1, 0, d.mac)
+
+            user_devs.sort(key=_sort_key)
+            self.scanner.devices = admin_devs + user_devs
+            if device.ip and device.ip != '-':
+                self.scanner.old_ips[device.mac] = device.ip
+            self.showDevices()
+            display_addr = device.ip if device.ip and device.ip != '-' else device.ipv6
+            self.log(f'New device: {display_addr} ({device.mac})', 'aqua')
+        else:
+            if device is not existing:
+                if device.ip and device.ip != '-' and existing.ip == '-':
+                    existing.ip = device.ip
+                if device.ipv6_addrs:
+                    for addr in device.ipv6_addrs:
+                        if addr not in existing.ipv6_addrs:
+                            existing.ipv6_addrs.append(addr)
+                    existing.ipv6 = device.ipv6 or existing.ipv6
+                if device.hostname and device.hostname != '-' and existing.hostname == '-':
+                    existing.hostname = device.hostname
+            self.showDevices()
 
     def processDevices(self):
         """

@@ -17,12 +17,18 @@ from scapy.all import (
     IPv6,
     Raw,
     TCP,
+    UDP,
     get_if_hwaddr,
     sendp,
     srp,
 )
 
 from constants import IS_LINUX, IS_WINDOWS
+from networking.quic import (
+    decrypt_quic_initial,
+    extract_sni_from_handshake,
+    reassemble_crypto,
+)
 from tools.utils import _find_cmd, _is_valid_ipv4, threaded
 
 if IS_WINDOWS:
@@ -171,6 +177,7 @@ class ElmoDivert:
         self._ndp_packets = []
         self._sniffer = None
         self._tls_buffers: dict[tuple, bytearray] = {}
+        self._quic_buffers: dict[bytes, dict[int, bytes]] = {}
         self._recent_events: dict[tuple, float] = {}
 
     # ====================== IP FORWARDING (DUAL-STACK) ======================
@@ -663,6 +670,31 @@ class ElmoDivert:
                     if sni:
                         base = "DoT" if dport == 853 else "HTTPS"
                         hostname, protocol = sni, f"{base}{ver_tag}"
+            except Exception:
+                pass
+
+        elif pkt.haslayer(UDP) and pkt[UDP].dport == 443:
+            try:
+                payload = bytes(pkt[Raw].load) if pkt.haslayer(Raw) else bytes(pkt[UDP].payload)
+                if payload:
+                    res = decrypt_quic_initial(payload)
+                    if res is not None:
+                        dcid, segments = res
+                        seg_map = self._quic_buffers.get(dcid)
+                        if seg_map is None:
+                            if len(self._quic_buffers) >= 128:
+                                self._quic_buffers.clear()
+                            seg_map = {}
+                            self._quic_buffers[dcid] = seg_map
+                        for offset, chunk in segments:
+                            seg_map[offset] = chunk
+                        hs = reassemble_crypto(seg_map)
+                        sni = extract_sni_from_handshake(hs) if hs else None
+                        if sni:
+                            self._quic_buffers.pop(dcid, None)
+                            hostname, protocol = sni, f"QUIC{ver_tag}"
+                        elif len(hs) > 4096:
+                            self._quic_buffers.pop(dcid, None)
             except Exception:
                 pass
 
