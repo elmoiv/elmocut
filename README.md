@@ -5,7 +5,7 @@
   elmoCut
   <br>
 </h1>
-<h4 align="center">Eye candy ARP spoofer for Windows</h4>
+<h4 align="center">Eye candy dual-stack (IPv4 &amp; IPv6) ARP/NDP spoofer &amp; URL watcher for Windows &amp; Linux</h4>
 
 <p align=center>
   <a target="_blank" href="https://github.com/elmoiv/elmocut/releases/latest" title="Latest release">
@@ -106,18 +106,27 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
 
 
 ## Features
-- Clean UI.
-- Switch between available interfaces.
-- One click to block all devices.
-- Sniff the traffic of any device on the netwrok.
-- Re-kill devices that changed their ip during block.
+- Clean PyQt6 UI with Dark/Light themes, live device search (`Ctrl+F`), and keyboard shortcuts (`F5`, `Delete`, `Ctrl+Shift+K`, `Ctrl+Shift+U`).
+- Full **cross-platform support** for **Linux** and **Windows** (locale-independent — works on English, German, French, Spanish, etc.).
+- Full **dual-stack IPv4 & IPv6** support:
+  - Discovers IPv4, dual-stack, and IPv6-only devices in any IPv4 subnet (`10.x`, `172.16–31.x`, `192.168.x`, `/30`–`/20`, and `/24`-windowed `/16`/`/8`).
+  - Displays device hostnames via reverse DNS, local hostname, DHCP sniffer, `avahi-resolve`, and NetBIOS NBSTAT (UDP/137).
+  - Dual-stack ARP (IPv4) + NDP (`ICMPv6ND_NA`) spoofing and restoration on exit/stop.
+  - Automatic dual-stack forwarding (including temporary `iptables`/`ip6tables` `FORWARD` rules on Linux so UFW does not drop sniffed traffic, and `accept_ra=2` for IPv6).
+- Enhanced **URL / Traffic Watcher**:
+  - MAC-based capture capturing both IPv4 and rotating IPv6 privacy addresses.
+  - Explicit **IPv4 / IPv6 labels** and DNS query types (`DNS (IPv4 · A)`, `DNS (IPv6 · AAAA)`, `HTTPS (IPv4)`, `HTTPS (IPv6)`, `HTTP (IPv4)`, `DoT (IPv6)`, etc.).
+  - Multi-segment TLS ClientHello reassembly (supports post-quantum ML-KEM/Kyber ClientHellos on modern iOS/macOS).
+  - Live filter bar, IPv4/IPv6/DNS/HTTPS counters, Clear button, and CSV export.
+  - Every field in both tables and the device window is copyable (single-click, `Ctrl+C`, right-click Copy Cell / Copy Row).
+- Switch between available network interfaces.
+- Re-kill devices that changed their IP during block.
 - Remember killed devices before exit.
-- Start with windows.
-- Run minimized in the background.
+- Start with OS (Windows registry or Linux XDG autostart `.desktop`) and run minimized in tray.
 
 ## Limitations
-- ***Works only for Windows with English language (Temporary)***
-- Can only search for 255 devices (255.255.255.0 subnet masks)
+- Requires administrator/root privileges (or `CAP_NET_RAW` + `CAP_NET_ADMIN` on Linux) for packet capture/injection and forwarding.
+- Encrypted transports (DoH, iCloud Private Relay, QUIC/UDP 443) hide inner hostnames.
 - Both scan types are manual.
 
 ## Download

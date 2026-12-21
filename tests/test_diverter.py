@@ -176,24 +176,34 @@ def test_process_packet_dns_https_http():
     captured = []
     d = _make_divert(callback=lambda h, p: captured.append((h, p)))
 
-    # DNS query
-    dns_pkt = IP(src='192.168.1.20', dst='8.8.8.8') / UDP(dport=53) / DNS(rd=1, qd=DNSQR(qname='linux.org.'))
+    # DNS A query over IPv4
+    dns_pkt = IP(src='192.168.1.20', dst='8.8.8.8') / UDP(dport=53) / DNS(rd=1, qd=DNSQR(qname='linux.org.', qtype=1))
     d._process_packet(dns_pkt)
 
-    # HTTPS SNI
+    # DNS AAAA query over IPv4 (still tagged IPv4 · AAAA)
+    dns_aaaa = IP(src='192.168.1.20', dst='8.8.8.8') / UDP(dport=53) / DNS(rd=1, qd=DNSQR(qname='linux.org.', qtype=28))
+    d._process_packet(dns_aaaa)
+
+    # HTTPS SNI over IPv4
     tls_pkt = IP(src='192.168.1.20', dst='93.184.216.34') / TCP(dport=443) / Raw(load=_build_tls_client_hello('debian.org'))
     d._process_packet(tls_pkt)
 
-    # HTTP Host
+    # DoT (TCP 853) SNI over IPv4
+    dot_pkt = IP(src='192.168.1.20', dst='1.1.1.1') / TCP(dport=853) / Raw(load=_build_tls_client_hello('one.one.one.one'))
+    d._process_packet(dot_pkt)
+
+    # HTTP Host over IPv4
     http_pkt = IP(src='192.168.1.20', dst='93.184.216.34') / TCP(dport=80) / Raw(
         load=b'GET /index.html HTTP/1.1\r\nHost: parrotsec.org\r\n\r\n'
     )
     d._process_packet(http_pkt)
 
     assert captured == [
-        ('linux.org', 'DNS'),
-        ('debian.org', 'HTTPS'),
-        ('parrotsec.org', 'HTTP'),
+        ('linux.org', 'DNS (IPv4 · A)'),
+        ('linux.org', 'DNS (IPv4 · AAAA)'),
+        ('debian.org', 'HTTPS (IPv4)'),
+        ('one.one.one.one', 'DoT (IPv4)'),
+        ('parrotsec.org', 'HTTP (IPv4)'),
     ]
 
 
@@ -211,7 +221,7 @@ def test_process_packet_reassembles_split_tls_client_hello_and_dedups():
     # Twin forwarded packet within 1s is deduplicated
     d._process_packet(IP(src='192.168.1.20', dst='1.2.3.4') / TCP(sport=55556, dport=443) / Raw(load=hello))
 
-    assert captured == [('iphone.example.com', 'HTTPS')]
+    assert captured == [('iphone.example.com', 'HTTPS (IPv4)')]
 
 
 def test_ipv6_dual_stack_capture_filter_dns_and_split_tls():
@@ -230,16 +240,20 @@ def test_ipv6_dual_stack_capture_filter_dns_and_split_tls():
         callback=lambda h, p: captured.append((h, p)),
     )
 
-    # MAC-based BPF filter captures both IPv4 & rotating IPv6 privacy addresses
-    assert d._build_capture_filter() == 'ether host 11:22:33:44:55:66 and (port 53 or port 443 or port 80)'
+    # MAC-based BPF filter captures IPv4, rotating IPv6 privacy addresses, and DoT (853)
+    assert d._build_capture_filter() == 'ether host 11:22:33:44:55:66 and (port 53 or port 443 or port 80 or port 853)'
 
     # Dual-stack NDP spoof packets built
     d._build_arp_packets()
     assert len(d._ndp_packets) == 4
 
-    # IPv6 DNS query
-    dns6 = IPv6(src='2a02::20', dst='2a02::1') / UDP(dport=53) / DNS(rd=1, qd=DNSQR(qname='example.de.'))
+    # IPv6 DNS AAAA query
+    dns6 = IPv6(src='2a02::20', dst='2a02::1') / UDP(dport=53) / DNS(rd=1, qd=DNSQR(qname='example.de.', qtype=28))
     d._process_packet(dns6)
+
+    # IPv6 DoT query
+    dot6 = IPv6(src='2a02::20', dst='2606:4700:4700::1111') / TCP(dport=853) / Raw(load=_build_tls_client_hello('dns.apple.com'))
+    d._process_packet(dot6)
 
     # Split IPv6 TLS ClientHello
     hello = _build_tls_client_hello('iphone-v6.example.de')
@@ -249,8 +263,9 @@ def test_ipv6_dual_stack_capture_filter_dns_and_split_tls():
     d._process_packet(p2)
 
     assert captured == [
-        ('example.de', 'DNS'),
-        ('iphone-v6.example.de', 'HTTPS'),
+        ('example.de', 'DNS (IPv6 · AAAA)'),
+        ('dns.apple.com', 'DoT (IPv6)'),
+        ('iphone-v6.example.de', 'HTTPS (IPv6)'),
     ]
 
 

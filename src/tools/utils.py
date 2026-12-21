@@ -296,36 +296,45 @@ def _parse_ip6_addr_output(output):
     return addrs
 
 
-def get_my_ipv6(iface_name):
-    """Return sorted non-loopback IPv6 addresses for the given interface."""
-    if not iface_name or iface_name == 'NULL' or IS_WINDOWS:
-        return []
-    ip_cmd = _find_cmd('ip')
-    output = terminal(
-        f'{shlex.quote(ip_cmd)} -6 -o addr show dev {shlex.quote(iface_name)}',
-        quiet=True
-    )
-    return sort_ipv6_addrs(_parse_ip6_addr_output(output))
+def _parse_windows_ipv6_addrs(output):
+    """Parse `netsh interface ipv6 show addresses` output (locale-independent)."""
+    addrs = []
+    if not output:
+        return addrs
+    for line in output.splitlines():
+        for match in re.findall(r'([0-9A-Fa-f:]{2,}(?:%\w+)?)', line):
+            if ':' not in match or match.endswith(':'):
+                continue
+            clean = match.split('%', 1)[0]
+            if _is_valid_ipv6(clean):
+                addrs.append(clean)
+    return sort_ipv6_addrs(addrs)
 
 
-def get_gateway_ipv6(iface_name):
-    """Return the default IPv6 gateway address for the given interface, or None."""
-    if IS_WINDOWS:
+def _parse_windows_ipv6_gateway(output, iface_name=None):
+    """Parse `netsh interface ipv6 show route` output for ::/0 default gateway."""
+    if not output:
         return None
-    ip_cmd = _find_cmd('ip')
-    if iface_name and iface_name != 'NULL':
-        out = terminal(
-            f'{shlex.quote(ip_cmd)} -6 route show default dev {shlex.quote(iface_name)}',
-            quiet=True
-        )
-        gw = _parse_default_route_token(out, 'via')
-        if gw and _is_valid_ipv6(gw):
-            return ipaddress.IPv6Address(gw.split('%', 1)[0]).compressed
-    out = terminal(f'{shlex.quote(ip_cmd)} -6 route show default', quiet=True)
-    gw = _parse_default_route_token(out, 'via')
-    if gw and _is_valid_ipv6(gw):
-        return ipaddress.IPv6Address(gw.split('%', 1)[0]).compressed
-    return None
+    fallback = None
+    iface_lower = iface_name.lower() if iface_name else None
+    for line in output.splitlines():
+        if '::/0' not in line:
+            continue
+        parts = line.split()
+        # Typical columns: Publish Type Met Prefix Idx Gateway/Interface Name
+        candidates = [
+            tok.split('%', 1)[0]
+            for tok in parts
+            if tok != '::/0' and ':' in tok and _is_valid_ipv6(tok.split('%', 1)[0])
+        ]
+        if not candidates:
+            continue
+        gw = ipaddress.IPv6Address(candidates[0]).compressed
+        if iface_lower and iface_lower in line.lower():
+            return gw
+        if fallback is None:
+            fallback = gw
+    return fallback
 
 
 def _parse_ipv6_neigh_output(output):
@@ -353,10 +362,119 @@ def _parse_ipv6_neigh_output(output):
     return entries
 
 
+def _parse_windows_ipv6_neighbors(output):
+    """Parse `netsh interface ipv6 show neighbors` output (locale-independent)."""
+    entries = []
+    if not output:
+        return entries
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        raw_ip = parts[0].split('%', 1)[0]
+        if ':' not in raw_ip or not _is_valid_ipv6(raw_ip):
+            continue
+        mac = None
+        for tok in parts[1:]:
+            if _MAC_RE.match(tok):
+                norm = good_mac(tok)
+                if norm != _ZERO_MAC and norm != GLOBAL_MAC:
+                    mac = norm
+                    break
+        if not mac:
+            continue
+        is_router = '(router)' in line.lower() or 'router' in line.lower()
+        entries.append((ipaddress.IPv6Address(raw_ip).compressed, mac, is_router))
+    return entries
+
+
+def _parse_windows_arp_table(output, target_ip=None):
+    """Parse `arp -a` output in Python (locale-independent across Windows languages)."""
+    entries = []
+    if not output:
+        return entries
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        ip = parts[0]
+        if not _is_valid_ipv4(ip):
+            continue
+        if target_ip and ip != target_ip:
+            continue
+        try:
+            addr = ipaddress.IPv4Address(ip)
+            if addr.is_multicast or addr.is_loopback or ip == '255.255.255.255':
+                continue
+        except ValueError:
+            continue
+        mac = good_mac(parts[1])
+        if _MAC_RE.match(mac) and mac != _ZERO_MAC and mac != GLOBAL_MAC:
+            entries.append([ip, mac])
+    return entries
+
+
+def _parse_windows_netsh_ipv4_field(output, keywords):
+    """Extract an IPv4 address from a localized `netsh interface ip show address` line."""
+    if not output:
+        return None
+    for line in output.splitlines():
+        low = line.lower()
+        if any(kw in low for kw in keywords):
+            m = re.search(r'(\d{1,3}(?:\.\d{1,3}){3})', line)
+            if m and _is_valid_ipv4(m.group(1)):
+                return m.group(1)
+    return None
+
+
+def get_my_ipv6(iface_name):
+    """Return sorted non-loopback IPv6 addresses for the given interface."""
+    if not iface_name or iface_name == 'NULL':
+        return []
+    if IS_WINDOWS:
+        output = terminal(f'netsh interface ipv6 show addresses interface="{iface_name}"', quiet=True)
+        return _parse_windows_ipv6_addrs(output)
+    ip_cmd = _find_cmd('ip')
+    output = terminal(
+        f'{shlex.quote(ip_cmd)} -6 -o addr show dev {shlex.quote(iface_name)}',
+        quiet=True
+    )
+    return sort_ipv6_addrs(_parse_ip6_addr_output(output))
+
+
+def get_gateway_ipv6(iface_name):
+    """Return the default IPv6 gateway address for the given interface, or None."""
+    if IS_WINDOWS:
+        out = terminal('netsh interface ipv6 show route', quiet=True)
+        return _parse_windows_ipv6_gateway(out, iface_name=iface_name)
+    ip_cmd = _find_cmd('ip')
+    if iface_name and iface_name != 'NULL':
+        out = terminal(
+            f'{shlex.quote(ip_cmd)} -6 route show default dev {shlex.quote(iface_name)}',
+            quiet=True
+        )
+        gw = _parse_default_route_token(out, 'via')
+        if gw and _is_valid_ipv6(gw):
+            return ipaddress.IPv6Address(gw.split('%', 1)[0]).compressed
+    out = terminal(f'{shlex.quote(ip_cmd)} -6 route show default', quiet=True)
+    gw = _parse_default_route_token(out, 'via')
+    if gw and _is_valid_ipv6(gw):
+        return ipaddress.IPv6Address(gw.split('%', 1)[0]).compressed
+    return None
+
+
 def get_ipv6_neighbors(iface_name):
     """Return dict mapping normalized MAC -> sorted list of IPv6 addresses."""
-    if not iface_name or iface_name == 'NULL' or IS_WINDOWS:
+    if not iface_name or iface_name == 'NULL':
         return {}
+    if IS_WINDOWS:
+        output = terminal(f'netsh interface ipv6 show neighbors interface="{iface_name}"', quiet=True)
+        if not output:
+            output = terminal('netsh interface ipv6 show neighbors', quiet=True)
+        grouped = {}
+        for ip6, mac, _is_router in _parse_windows_ipv6_neighbors(output):
+            grouped.setdefault(mac, []).append(ip6)
+        return {mac: sort_ipv6_addrs(addrs) for mac, addrs in grouped.items()}
     ip_cmd = _find_cmd('ip')
     output = terminal(
         f'{shlex.quote(ip_cmd)} -6 neigh show dev {shlex.quote(iface_name)}',
@@ -370,19 +488,26 @@ def get_ipv6_neighbors(iface_name):
 
 def get_gateway_ipv6_addrs(iface_name, router_mac=None):
     """Combine default IPv6 gateway with all neighbor IPv6 addresses belonging to the router."""
-    if not iface_name or iface_name == 'NULL' or IS_WINDOWS:
+    if not iface_name or iface_name == 'NULL':
         return []
     addrs = []
     gw = get_gateway_ipv6(iface_name)
     if gw:
         addrs.append(gw)
     norm_router_mac = good_mac(router_mac) if router_mac else None
-    ip_cmd = _find_cmd('ip')
-    output = terminal(
-        f'{shlex.quote(ip_cmd)} -6 neigh show dev {shlex.quote(iface_name)}',
-        quiet=True
-    )
-    for ip6, mac, is_router in _parse_ipv6_neigh_output(output):
+    if IS_WINDOWS:
+        output = terminal(f'netsh interface ipv6 show neighbors interface="{iface_name}"', quiet=True)
+        if not output:
+            output = terminal('netsh interface ipv6 show neighbors', quiet=True)
+        parsed = _parse_windows_ipv6_neighbors(output)
+    else:
+        ip_cmd = _find_cmd('ip')
+        output = terminal(
+            f'{shlex.quote(ip_cmd)} -6 neigh show dev {shlex.quote(iface_name)}',
+            quiet=True
+        )
+        parsed = _parse_ipv6_neigh_output(output)
+    for ip6, mac, is_router in parsed:
         if is_router or (norm_router_mac and mac == norm_router_mac):
             addrs.append(ip6)
     return sort_ipv6_addrs(addrs)
@@ -520,25 +645,25 @@ def get_network_cidr(iface_name):
     if IS_WINDOWS:
         response = terminal(f'netsh interface ip show address "{iface_name}"', quiet=True)
         if response:
-            ip_match = re.search(r'IP Address:\s*(\d+\.\d+\.\d+\.\d+)', response, re.I)
-            mask_match = re.search(r'Subnet Prefix:\s*(\d+\.\d+\.\d+\.\d+/\d+)', response, re.I)
-            if mask_match:
+            # Locale-independent CIDR match (works for "Subnet Prefix", "Subnetzpräfix", etc.)
+            for cidr in re.findall(r'(\d{1,3}(?:\.\d{1,3}){3}/\d{1,2})', response):
                 try:
-                    return ipaddress.IPv4Network(mask_match.group(1), strict=False)
+                    net = ipaddress.IPv4Network(cidr, strict=False)
+                    if not net.is_loopback:
+                        return net
+                except ValueError:
+                    continue
+            ip = _parse_windows_netsh_ipv4_field(
+                response, ('ip address', 'ip-adresse', 'adresse ip', 'dirección ip', 'ip')
+            )
+            netmask_match = re.search(r'(?:mask|maske|masque|máscara)\s+(\d{1,3}(?:\.\d{1,3}){3})', response, re.I)
+            if ip and netmask_match:
+                try:
+                    return ipaddress.IPv4Network(f'{ip}/{netmask_match.group(1)}', strict=False)
                 except ValueError:
                     pass
-            netmask_match = re.search(r'mask\s+(\d+\.\d+\.\d+\.\d+)', response, re.I)
-            if ip_match and netmask_match:
-                try:
-                    return ipaddress.IPv4Network(
-                        f'{ip_match.group(1)}/{netmask_match.group(1)}', strict=False
-                    )
-                except ValueError:
-                    pass
-            if ip_match:
-                ip = ip_match.group(1)
-                if not ip.startswith('127.') and ip != '0.0.0.0':
-                    return ipaddress.IPv4Network(f'{ip}/24', strict=False)
+            if ip and not ip.startswith('127.') and ip != '0.0.0.0':
+                return ipaddress.IPv4Network(f'{ip}/24', strict=False)
         return None
 
     ip_cmd = _find_cmd('ip')
@@ -795,11 +920,19 @@ def get_my_ip(iface_name):
     Get IPv4 address for the given interface.
     """
     if IS_WINDOWS:
-        response = terminal(
-            'netsh interface ip show address '
-            f'"{iface_name}" | findstr "IP"'
+        response = terminal(f'netsh interface ip show address "{iface_name}"', quiet=True)
+        ip = _parse_windows_netsh_ipv4_field(
+            response, ('ip address', 'ip-adresse', 'adresse ip', 'dirección ip', 'ip')
         )
-        return response.split()[-1] if response else '127.0.0.1'
+        if ip and not ip.startswith('127.') and ip != '0.0.0.0':
+            return ip
+        try:
+            ip = get_if_addr(iface_name)
+            if _is_valid_ipv4(ip) and not ip.startswith('127.') and ip != '0.0.0.0':
+                return ip
+        except Exception:
+            pass
+        return '127.0.0.1'
 
     if not iface_name or iface_name == 'NULL':
         return '127.0.0.1'
@@ -825,11 +958,20 @@ def get_gateway_ip(iface_name):
     Get default gateway IPv4 address for the given interface.
     """
     if IS_WINDOWS:
-        response = terminal(
-            'netsh interface ip show address '
-            f'"{iface_name}" | findstr /i default'
+        response = terminal(f'netsh interface ip show address "{iface_name}"', quiet=True)
+        gw = _parse_windows_netsh_ipv4_field(
+            response, ('default gateway', 'standardgateway', 'passerelle', 'puerta de enlace', 'default')
         )
-        return response.split()[-1] if response else '0.0.0.0'
+        if gw and gw != '0.0.0.0':
+            return gw
+        try:
+            conf.route.resync()
+            route = conf.route.route('0.0.0.0')
+            if route and len(route) >= 3 and _is_valid_ipv4(route[2]) and route[2] != '0.0.0.0':
+                return route[2]
+        except Exception:
+            pass
+        return '0.0.0.0'
 
     ip_cmd = _find_cmd('ip')
     if iface_name and iface_name != 'NULL':
@@ -874,11 +1016,25 @@ def get_gateway_mac(iface_ip, router_ip, iface_name=None):
     Resolve the router/gateway MAC address.
     """
     if IS_WINDOWS:
-        response = terminal(f'arp -a {router_ip} -N {iface_ip} | findstr "dynamic static"')
-        try:
-            return good_mac(response.split()[1])
-        except Exception:
+        if not router_ip or router_ip == '0.0.0.0' or not _is_valid_ipv4(router_ip):
             return GLOBAL_MAC
+        arp_cmd = f'arp -a {router_ip}' + (f' -N {iface_ip}' if _is_valid_ipv4(iface_ip) else '')
+        entries = _parse_windows_arp_table(terminal(arp_cmd, quiet=True), target_ip=router_ip)
+        if entries:
+            return entries[0][1]
+        terminal(f'ping -n 1 -w 1000 {router_ip}', decode=False, quiet=True)
+        entries = _parse_windows_arp_table(terminal(arp_cmd, quiet=True), target_ip=router_ip)
+        if entries:
+            return entries[0][1]
+        try:
+            scapy_mac = getmacbyip(router_ip)
+            if scapy_mac:
+                scapy_mac = good_mac(scapy_mac)
+                if _MAC_RE.match(scapy_mac) and scapy_mac != _ZERO_MAC:
+                    return scapy_mac
+        except Exception:
+            pass
+        return GLOBAL_MAC
 
     if not router_ip or router_ip == '0.0.0.0' or not _is_valid_ipv4(router_ip):
         return GLOBAL_MAC
@@ -980,8 +1136,12 @@ def get_ifaces():
     if IS_WINDOWS:
         pcap = [net.split('_')[-1] for net in get_if_list()]
         for iface in get_windows_if_list():
-            if iface['guid'] in pcap and iface['ips'] != []:
-                yield NetFace(iface)
+            if iface['guid'] in pcap and iface['ips']:
+                ipv4s = [ip for ip in iface['ips'] if _is_valid_ipv4(ip) and not ip.startswith('127.')]
+                if ipv4s:
+                    filtered = dict(iface)
+                    filtered['ips'] = ipv4s
+                    yield NetFace(filtered)
         return
 
     ip_cmd = _find_cmd('ip')
@@ -1079,9 +1239,11 @@ def is_connected(current_iface=None):
         return False
 
     if IS_WINDOWS:
-        ipconfig_output = terminal('ipconfig | findstr /i gateway')
-        if ipconfig_output is not None:
-            return any(i.isdigit() for i in ipconfig_output)
+        my_ip = get_my_ip(current_iface.name)
+        if _is_valid_ipv4(my_ip) and not my_ip.startswith('127.') and my_ip != '0.0.0.0':
+            gw = get_gateway_ip(current_iface.name)
+            if gw and gw != '0.0.0.0':
+                return True
         try:
             with create_connection(('8.8.8.8', 53), timeout=2):
                 return True

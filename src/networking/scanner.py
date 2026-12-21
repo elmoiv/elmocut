@@ -10,6 +10,7 @@ from networking.nicknames import Nicknames
 from tools.utils import (
     _find_cmd,
     _is_valid_ipv4,
+    _parse_windows_arp_table,
     get_default_iface,
     get_gateway_ip,
     get_gateway_ipv6,
@@ -106,16 +107,19 @@ class Scanner:
     def discover_ipv6_neighbors(self):
         """
         Wake link-local IPv6 hosts via all-nodes multicast ping (ff02::1)
-        and return {MAC: [sorted IPv6 addresses]}.
+        and return {MAC: [sorted IPv6 addresses]} on both Linux and Windows.
         """
-        if not IS_LINUX or not self.iface or self.iface.name == 'NULL':
+        if not self.iface or self.iface.name == 'NULL':
             return {}
-        ping_cmd = _find_cmd('ping')
-        terminal(
-            f'{shlex.quote(ping_cmd)} -6 -c 1 -W 1 -I {shlex.quote(self.iface.name)} ff02::1',
-            decode=False,
-            quiet=True,
-        )
+        if IS_WINDOWS:
+            terminal('ping -6 -n 1 -w 1000 ff02::1', decode=False, quiet=True)
+        else:
+            ping_cmd = _find_cmd('ping')
+            terminal(
+                f'{shlex.quote(ping_cmd)} -6 -c 1 -W 1 -I {shlex.quote(self.iface.name)} ff02::1',
+                decode=False,
+                quiet=True,
+            )
         return get_ipv6_neighbors(self.iface.name)
 
     def _iter_arp_chunks(self):
@@ -358,10 +362,8 @@ class Scanner:
             if not entries:
                 entries = self._read_proc_arp()
         else:
-            scan_result = terminal(CMD_ARP_CACHE(self.my_ip))
-            if not scan_result:
-                return []
-            entries = [line.split()[:2] for line in scan_result.split('\n') if line.split()]
+            scan_result = terminal(CMD_ARP_CACHE(self.my_ip), quiet=True)
+            entries = _parse_windows_arp_table(scan_result)
 
         if self.network is not None:
             filtered = []
@@ -432,7 +434,7 @@ class Scanner:
         cached = [[ip, mac] for ip, mac in self._ping_discovered.items()]
         fresh = self._get_neighbor_entries()
         extra_arp = []
-        if IS_LINUX and has_network_privileges():
+        if has_network_privileges():
             extra_arp = self._run_arp_chunks(timeout=1.5, retry=0, inter=0.002, emit_progress=False)
 
         ipv6_by_mac = self.discover_ipv6_neighbors()

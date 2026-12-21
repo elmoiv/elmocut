@@ -183,7 +183,8 @@ def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings)
     dev_win.btnStopWatch.setEnabled(True)
 
     def bg_emit():
-        dev_win.on_device_watched('kernel.org', 'HTTPS')
+        dev_win.on_device_watched('kernel.org', 'HTTPS (IPv6)')
+        dev_win.on_device_watched('example.com', 'DNS (IPv4 · A)')
         dev_win.on_device_watched(None, None)
 
     t = threading.Thread(target=bg_emit)
@@ -191,15 +192,47 @@ def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings)
     t.join(timeout=2)
     qapp.processEvents()
 
-    assert dev_win.tableUrlWatch.rowCount() == 1
-    assert dev_win.tableUrlWatch.item(0, 1).text() == 'HTTPS'
-    assert dev_win.tableUrlWatch.item(0, 2).text() == 'kernel.org'
+    assert dev_win.tableUrlWatch.rowCount() == 2
+    assert dev_win.tableUrlWatch.item(0, 1).text() == 'DNS (IPv4 · A)'
+    assert dev_win.tableUrlWatch.item(0, 2).text() == 'example.com'
+    assert dev_win.tableUrlWatch.item(1, 1).text() == 'HTTPS (IPv6)'
+    assert dev_win.tableUrlWatch.item(1, 2).text() == 'kernel.org'
     assert dev_win.btnStopWatch.isEnabled() is False
     assert dev_win.btnStartWatch.isEnabled() is True
 
+    # Stats counter reflects IPv4/IPv6/DNS/HTTPS counts
+    stats_text = dev_win.lblWatchStats.text()
+    assert 'Total: 2' in stats_text
+    assert 'IPv4: 1' in stats_text
+    assert 'IPv6: 1' in stats_text
+    assert 'DNS: 1' in stats_text
+    assert 'HTTPS: 1' in stats_text
+
+    # Live URL filter hides non-matching rows
+    dev_win.txtUrlFilter.setText('IPv6')
+    assert dev_win.tableUrlWatch.isRowHidden(0) is True
+    assert dev_win.tableUrlWatch.isRowHidden(1) is False
+    dev_win.txtUrlFilter.clear()
+    assert dev_win.tableUrlWatch.isRowHidden(0) is False
+
+    # Export CSV
+    csv_path = isolate_settings['cfg_dir'] / 'export.csv'
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    exported = dev_win.export_urls_to_csv(str(csv_path))
+    assert exported == 2
+    csv_text = csv_path.read_text(encoding='utf-8')
+    assert 'Timestamp,Protocol,Hostname' in csv_text
+    assert 'HTTPS (IPv6)' in csv_text
+    assert 'DNS (IPv4 · A)' in csv_text
+
     # Clicking URL table cell copies it to clipboard
-    dev_win.copy_url_cell(0, 2)
+    dev_win.copy_url_cell(1, 2)
     assert QApplication.clipboard().text() == 'kernel.org'
+
+    # Clear resets table and counters
+    dev_win.clear_urls()
+    assert dev_win.tableUrlWatch.rowCount() == 0
+    assert 'Total: 0' in dev_win.lblWatchStats.text()
 
     # Clicking lblIP / lblMAC copies them to clipboard
     assert dev_win.lblIP.textInteractionFlags() & dev_win.lblIP.textInteractionFlags().TextSelectableByMouse
@@ -275,6 +308,31 @@ def test_sync_ip_forwarding_and_about_window(qapp, isolate_settings):
     assert win.about_window.isVisible() is True
     assert 'elmoCut v' in win.about_window.lblAppName.text()
     win.about_window.hide()
+    win.tray_icon.hide()
+
+
+def test_main_window_live_device_filter(qapp, isolate_settings):
+    win, _ = _make_gui(qapp)
+    devices = _sample_devices()
+    win.scanner.devices = devices
+    win.showDevices()
+
+    win.txtSearch.setText('fritz.box')
+    assert win.tableScan.isRowHidden(0) is False
+    assert win.tableScan.isRowHidden(1) is True
+    assert win.tableScan.isRowHidden(2) is True
+
+    win.txtSearch.setText('2a02::10')
+    assert win.tableScan.isRowHidden(2) is False
+    assert win.tableScan.isRowHidden(0) is True
+
+    win.txtSearch.setText('livingroom')
+    assert win.tableScan.isRowHidden(3) is False
+    assert win.tableScan.isRowHidden(2) is True
+
+    win.txtSearch.clear()
+    assert all(not win.tableScan.isRowHidden(r) for r in range(4))
+    assert len(win._shortcuts) == 5
     win.tray_icon.hide()
 
 

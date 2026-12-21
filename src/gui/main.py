@@ -1,12 +1,13 @@
 from PyQt6.QtWidgets import (
     QApplication,
+    QLineEdit,
     QMainWindow,
     QTableWidgetItem,
     QMessageBox,
     QMenu,
     QSystemTrayIcon,
 )
-from PyQt6.QtGui import QPixmap, QIcon, QAction, QFont
+from PyQt6.QtGui import QPixmap, QIcon, QAction, QFont, QKeySequence, QShortcut
 from PyQt6.QtCore import Qt
 
 from ui.ui_main import Ui_MainWindow
@@ -118,6 +119,40 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.setImage(self.lblDonate, donate_icon)
 
         self.pgbar.setVisible(False)
+
+        # Live device search bar placed cleanly above the scan table
+        self.txtSearch = QLineEdit(parent=self.centralwidget)
+        self.txtSearch.setPlaceholderText("Filter devices (IPv4, IPv6, MAC, Vendor, Type, Hostname, Nickname)...")
+        self.txtSearch.setClearButtonEnabled(True)
+        self.txtSearch.textChanged.connect(self.filterDevices)
+
+        self.gridLayout.removeWidget(self.tableScan)
+        self.gridLayout.removeWidget(self.lblleft)
+        self.gridLayout.removeWidget(self.lblcenter)
+        self.gridLayout.removeWidget(self.lblDonate)
+        self.gridLayout.removeWidget(self.lblright)
+        self.gridLayout.removeWidget(self.pgbar)
+
+        self.gridLayout.addWidget(self.txtSearch, 2, 1, 1, 8)
+        self.gridLayout.addWidget(self.tableScan, 3, 1, 1, 8)
+        self.gridLayout.addWidget(self.lblleft, 4, 1, 1, 2)
+        self.gridLayout.addWidget(self.lblcenter, 4, 3, 1, 2)
+        self.gridLayout.addWidget(self.lblDonate, 4, 5, 1, 2)
+        self.gridLayout.addWidget(self.lblright, 4, 7, 1, 2)
+        self.gridLayout.addWidget(self.pgbar, 5, 1, 1, 8)
+
+        # Keyboard shortcuts for fast workflow
+        self._shortcuts = []
+        for seq, handler in (
+            ('F5', self.scanEasy),
+            ('Ctrl+F', lambda: (self.txtSearch.setFocus(), self.txtSearch.selectAll())),
+            ('Delete', self.kill),
+            ('Ctrl+Shift+K', self.killAll),
+            ('Ctrl+Shift+U', self.unkillAll),
+        ):
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.activated.connect(handler)
+            self._shortcuts.append(sc)
 
         # Table Widget
         self.tableScan.itemClicked.connect(self.deviceClicked)
@@ -487,6 +522,23 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
         # Show selected cell data
         self.lblcenter.setText('Nothing Selected')
+        if hasattr(self, 'txtSearch') and self.txtSearch.text().strip():
+            self.filterDevices(self.txtSearch.text())
+
+    def filterDevices(self, text=''):
+        """Filter tableScan rows in real time across all 7 columns."""
+        query = (text or '').strip().lower()
+        for row in range(self.tableScan.rowCount()):
+            if not query:
+                self.tableScan.setRowHidden(row, False)
+                continue
+            matched = False
+            for col in range(self.tableScan.columnCount()):
+                item = self.tableScan.item(row, col)
+                if item is not None and query in item.text().lower():
+                    matched = True
+                    break
+            self.tableScan.setRowHidden(row, not matched)
 
     def processDevices(self):
         """

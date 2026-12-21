@@ -84,8 +84,8 @@ SETTINGS_VALS = [True, 255, False, True, False, [], True, 32, '', {}, False]
 
 # Terminal commands
 if IS_WINDOWS:
-    CMD_PING_DEVICE = 'ping -n 1 {}'.format
-    CMD_ARP_CACHE = 'arp -a -N {} | findstr dynamic'.format
+    CMD_PING_DEVICE = 'ping -n 1 -w 1000 {}'.format
+    CMD_ARP_CACHE = 'arp -a -N {}'.format
     CMD_ARP_CACHE_FLUSH = 'arp -d *'
     CMD_ARP_CACHE_FLUSH_NEW = 'netsh interface ip delete arpcache'
 else:

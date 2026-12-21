@@ -1,6 +1,15 @@
+import csv
 from datetime import datetime
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QMainWindow, QTableWidgetItem
+from PyQt6.QtWidgets import (
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QPushButton,
+    QTableWidgetItem,
+)
 from PyQt6.QtGui import QPalette, QColor
 
 from networking.nicknames import Nicknames
@@ -20,6 +29,7 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         self.device: Device = None
         self.current_row = -1
         self.__nicknames = Nicknames()
+        self._watch_stats = {'total': 0, 'v4': 0, 'v6': 0, 'dns': 0, 'https': 0}
 
         # Setup UI
         self.icon = icon
@@ -33,6 +43,32 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         self.tableUrlWatch.horizontalHeader().setStretchLastSection(True)
         self.tableUrlWatch.cellClicked.connect(self.copy_url_cell)
         install_table_copy(self.tableUrlWatch)
+
+        # Compact toolbar above URL watch table (live filter, Clear, Export CSV)
+        toolbar = QHBoxLayout()
+        self.txtUrlFilter = QLineEdit(parent=self.groupBox_5)
+        self.txtUrlFilter.setPlaceholderText("Filter URLs, IPv4/IPv6, DNS, HTTPS, DoT...")
+        self.txtUrlFilter.setClearButtonEnabled(True)
+        self.txtUrlFilter.textChanged.connect(self.filter_urls)
+
+        self.btnClearUrls = QPushButton("Clear", parent=self.groupBox_5)
+        self.btnClearUrls.clicked.connect(self.clear_urls)
+
+        self.btnExportUrls = QPushButton("Export CSV", parent=self.groupBox_5)
+        self.btnExportUrls.clicked.connect(self.export_urls_dialog)
+
+        toolbar.addWidget(self.txtUrlFilter)
+        toolbar.addWidget(self.btnClearUrls)
+        toolbar.addWidget(self.btnExportUrls)
+
+        self.lblWatchStats = QLabel(parent=self.groupBox_5)
+        self._update_stats_label()
+
+        # Re-arrange groupBox_5 grid cleanly: toolbar (0), table (1), stats (2)
+        self.gridLayout_5.removeWidget(self.tableUrlWatch)
+        self.gridLayout_5.addLayout(toolbar, 0, 0, 1, 1)
+        self.gridLayout_5.addWidget(self.tableUrlWatch, 1, 0, 1, 1)
+        self.gridLayout_5.addWidget(self.lblWatchStats, 2, 0, 1, 1)
 
         self.lblIP.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.lblMAC.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -51,6 +87,60 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         self.btnStopWatch.clicked.connect(self.stop_watching)
 
         self.url_captured.connect(self._handle_device_watched)
+
+    def _update_stats_label(self):
+        s = self._watch_stats
+        self.lblWatchStats.setText(
+            f"Total: {s['total']}  |  IPv4: {s['v4']}  |  IPv6: {s['v6']}  |  "
+            f"DNS: {s['dns']}  |  HTTPS: {s['https']}"
+        )
+
+    def _row_matches_filter(self, row: int, query: str) -> bool:
+        if not query:
+            return True
+        for col in range(self.tableUrlWatch.columnCount()):
+            item = self.tableUrlWatch.item(row, col)
+            if item is not None and query in item.text().lower():
+                return True
+        return False
+
+    def filter_urls(self, text: str = ''):
+        query = (text or '').strip().lower()
+        for row in range(self.tableUrlWatch.rowCount()):
+            self.tableUrlWatch.setRowHidden(row, not self._row_matches_filter(row, query))
+
+    def clear_urls(self):
+        self.tableUrlWatch.setRowCount(0)
+        self._watch_stats = {'total': 0, 'v4': 0, 'v6': 0, 'dns': 0, 'https': 0}
+        self._update_stats_label()
+
+    def export_urls_to_csv(self, filepath: str) -> int:
+        """Write all captured URL watch rows to a CSV file. Returns number of exported rows."""
+        count = 0
+        with open(filepath, 'w', newline='', encoding='utf-8') as f:
+            writer = csv.writer(f)
+            writer.writerow(['Timestamp', 'Protocol', 'Hostname'])
+            for row in range(self.tableUrlWatch.rowCount()):
+                vals = [
+                    self.tableUrlWatch.item(row, col).text() if self.tableUrlWatch.item(row, col) else ''
+                    for col in range(self.tableUrlWatch.columnCount())
+                ]
+                writer.writerow(vals)
+                count += 1
+        return count
+
+    def export_urls_dialog(self):
+        default_name = f"elmocut_{self.device.ip if self.device and self.device.ip != '-' else 'device'}.csv"
+        filepath, _ = QFileDialog.getSaveFileName(
+            self, 'Export Captured Traffic', default_name, 'CSV Files (*.csv);;All Files (*)'
+        )
+        if not filepath:
+            return
+        try:
+            count = self.export_urls_to_csv(filepath)
+            MsgType.INFO(self, 'Export Complete', f'Exported {count} entries to:\n{filepath}')
+        except OSError as e:
+            MsgType.WARN(self, 'Export Failed', f'Could not save CSV file:\n{e}')
 
     def start_watching(self):
         if self.device.mac in self.elmocut.killer.killed:
@@ -118,6 +208,14 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         """
         self.url_captured.emit(hostname, protocol)
 
+    def _protocol_color(self, proto_str: str):
+        is_dark = bool(self.elmocut.styleSheet())
+        if 'IPv6' in proto_str:
+            return QColor('#64d2ff' if is_dark else '#0055aa')
+        if 'IPv4' in proto_str:
+            return QColor('#7ee787' if is_dark else '#117733')
+        return None
+
     def _handle_device_watched(self, hostname, protocol):
         """
         Main-thread slot that updates DeviceWindow widgets safely.
@@ -127,20 +225,43 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
             self.btnStartWatch.setEnabled(True)
             return
 
+        proto_str = str(protocol)
+        host_str = str(hostname)
         if self.device:
-            print(f"[DeviceWindow] Data received from {self.device.name} ({self.device.ip}): {hostname}")
+            print(f"[DeviceWindow] Data received from {self.device.name} ({self.device.ip}): {proto_str} {host_str}")
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
         self.tableUrlWatch.insertRow(0)
         self.tableUrlWatch.setItem(0, 0, QTableWidgetItem(now))
-        self.tableUrlWatch.setItem(0, 1, QTableWidgetItem(str(protocol)))
-        self.tableUrlWatch.setItem(0, 2, QTableWidgetItem(str(hostname)))
+        proto_item = QTableWidgetItem(proto_str)
+        color = self._protocol_color(proto_str)
+        if color is not None:
+            proto_item.setForeground(color)
+        self.tableUrlWatch.setItem(0, 1, proto_item)
+        self.tableUrlWatch.setItem(0, 2, QTableWidgetItem(host_str))
 
-        self.tableUrlWatch.setColumnWidth(0, 160)
-        self.tableUrlWatch.setColumnWidth(1, 100)
+        self.tableUrlWatch.setColumnWidth(0, 155)
+        self.tableUrlWatch.setColumnWidth(1, 145)
 
         if self.tableUrlWatch.rowCount() > 2000:
             self.tableUrlWatch.removeRow(2000)
+
+        # Update counters
+        self._watch_stats['total'] += 1
+        if 'IPv6' in proto_str:
+            self._watch_stats['v6'] += 1
+        elif 'IPv4' in proto_str:
+            self._watch_stats['v4'] += 1
+        if proto_str.startswith('DNS'):
+            self._watch_stats['dns'] += 1
+        elif proto_str.startswith(('HTTPS', 'DoT')):
+            self._watch_stats['https'] += 1
+        self._update_stats_label()
+
+        # Respect active live filter
+        query = self.txtUrlFilter.text().strip().lower()
+        if query:
+            self.tableUrlWatch.setRowHidden(0, not self._row_matches_filter(0, query))
 
     def copy_url_cell(self, row, column):
         item = self.tableUrlWatch.item(row, column)
@@ -161,8 +282,8 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         elif getattr(device, 'hostname', '-') not in ('', '-'):
             display = device.hostname
         else:
-            display = device.ip
-        self.setWindowTitle(f'elmoCut - {display} ({device.ip})')
+            display = device.ip if device.ip != '-' else device.ipv6
+        self.setWindowTitle(f'elmoCut - {display} ({device.ip if device.ip != "-" else device.ipv6})')
         self.lblIP.setText(device.ip if device.ip != '-' else device.ipv6)
         self.lblIP.setToolTip(f'IPv4: {device.ip}\nIPv6: {device.ipv6}')
         self.lblMAC.setText(device.mac)

@@ -1,4 +1,5 @@
 import os
+import signal
 import sys
 
 # Ensure src/ is on sys.path regardless of working directory
@@ -6,6 +7,7 @@ SRC_DIR = os.path.dirname(os.path.abspath(__file__))
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication, QStyleFactory
 
 from constants import IS_LINUX, IS_WINDOWS, NPCAP_URL
@@ -31,7 +33,7 @@ def main(argv=None):
     if argv is None:
         argv = sys.argv
 
-    app = QApplication(argv)
+    app = QApplication.instance() or QApplication(argv)
     app.setStyle(QStyleFactory.create('Fusion'))
     icon = ElmoCut.processIcon(app_icon)
     is_restarting = '--restarting' in argv
@@ -39,15 +41,20 @@ def main(argv=None):
 
     # Windows: check if Npcap is installed
     if IS_WINDOWS and not npcap_exists():
-        if msg_box('elmoCut', 'Npcap is not installed\n\nClick OK to download',
-                   icon, MsgIcon.CRITICAL, Buttons.OK | Buttons.CANCEL) == Buttons.OK:
+        if msg_box(
+            'elmoCut',
+            'Npcap is not installed\n\nClick OK to download',
+            MsgIcon.CRITICAL,
+            icon,
+            Buttons.OK | Buttons.CANCEL,
+        ) == Buttons.OK:
             goto(NPCAP_URL)
         return 1
 
     # Check if another elmoCut process is running
     if duplicate_elmocut(wait_for_release=is_restarting):
         if not is_restarting:
-            msg_box('elmoCut', 'elmoCut is already running!', icon, MsgIcon.WARN)
+            msg_box('elmoCut', 'elmoCut is already running!', MsgIcon.WARN, icon)
         return 0
 
     # Linux: verify root or CAP_NET_RAW + CAP_NET_ADMIN capabilities
@@ -55,21 +62,36 @@ def main(argv=None):
         choice = msg_box(
             'elmoCut - Privileges Required',
             'elmoCut needs root privileges (or CAP_NET_RAW + CAP_NET_ADMIN)\n'
-            'to perform ARP scanning, device killing, and URL watching.\n\n'
+            'to perform ARP/NDP scanning, device killing, and URL watching.\n\n'
             'Recommended: launch with ./run.sh (uses sudo/pkexec).\n\n'
             'Continue anyway in limited mode?',
-            icon,
             MsgIcon.WARN,
+            icon,
             Buttons.YES | Buttons.NO,
         )
         if choice == Buttons.NO:
             release_instance_lock()
             return 1
 
+    gui = None
     try:
         migrate_settings_file()
         repair_settings()
         gui = ElmoCut()
+
+        # Graceful Ctrl+C shutdown: restore ARP/NDP caches and release lock
+        def _handle_sigint(_signum, _frame):
+            if gui is not None:
+                gui.quit_all()
+            else:
+                app.quit()
+
+        signal.signal(signal.SIGINT, _handle_sigint)
+        sigint_timer = QTimer()
+        sigint_timer.setInterval(250)
+        sigint_timer.timeout.connect(lambda: None)
+        sigint_timer.start()
+
         gui.show()
         gui.resizeEvent()
         gui.scanner.init()
