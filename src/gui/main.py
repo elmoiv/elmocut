@@ -2,9 +2,12 @@ import ipaddress
 import re
 
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
+    QHBoxLayout,
     QLineEdit,
     QMainWindow,
+    QPushButton,
     QTableWidgetItem,
     QMessageBox,
     QMenu,
@@ -104,6 +107,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         # Main Props
         self.watched_devices: dict[str, ElmoDivert] = {}
         self.throttled_devices: dict[str, BandwidthLimiter] = {}
+        self.whitelist: set[str] = set()
         self._auto_live_discovery = False
         self._columns_auto_sized = False
         self.scanner = Scanner(self)
@@ -157,11 +161,19 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
         self.pgbar.setVisible(False)
 
-        # Live device search bar placed cleanly above the scan table
+        # Live device search bar + Select All (filtered) button above the scan table
+        search_bar = QHBoxLayout()
         self.txtSearch = QLineEdit(parent=self.centralwidget)
         self.txtSearch.setPlaceholderText("Filter devices (IPv4, IPv6, MAC, Vendor, Hostname / Nickname)...")
         self.txtSearch.setClearButtonEnabled(True)
         self.txtSearch.textChanged.connect(self.filterDevices)
+
+        self.btnSelectFiltered = QPushButton("Select All", parent=self.centralwidget)
+        self.btnSelectFiltered.setToolTip("Select or deselect all visible non-admin devices (Ctrl+A)")
+        self.btnSelectFiltered.clicked.connect(self.toggle_select_filtered)
+
+        search_bar.addWidget(self.txtSearch, 1)
+        search_bar.addWidget(self.btnSelectFiltered)
 
         self.gridLayout.removeWidget(self.tableScan)
         self.gridLayout.removeWidget(self.lblleft)
@@ -170,7 +182,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.gridLayout.removeWidget(self.lblright)
         self.gridLayout.removeWidget(self.pgbar)
 
-        self.gridLayout.addWidget(self.txtSearch, 2, 1, 1, 8)
+        self.gridLayout.addLayout(search_bar, 2, 1, 1, 8)
         self.gridLayout.addWidget(self.tableScan, 3, 1, 1, 8)
         self.gridLayout.addWidget(self.lblleft, 4, 1, 1, 2)
         self.gridLayout.addWidget(self.lblcenter, 4, 3, 1, 2)
@@ -183,6 +195,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         for seq, handler in (
             ('F5', self.scanEasy),
             ('Ctrl+F', lambda: (self.txtSearch.setFocus(), self.txtSearch.selectAll())),
+            ('Ctrl+A', self.toggle_select_filtered),
             ('Delete', self.kill),
             ('Ctrl+Shift+K', self.killAll),
             ('Ctrl+Shift+U', self.unkillAll),
@@ -191,8 +204,10 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
             sc.activated.connect(handler)
             self._shortcuts.append(sc)
 
-        # Table Widget
+        # Table Widget (supports multi-selection via Click-drag, Ctrl+Click, Shift+Click)
+        self.tableScan.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.tableScan.itemClicked.connect(self.deviceClicked)
+        self.tableScan.itemSelectionChanged.connect(self.deviceClicked)
         self.tableScan.itemDoubleClicked.connect(self.deviceDoubleClicked)
         self.tableScan.cellClicked.connect(self.cellClicked)
         self.tableScan.setColumnCount(len(TABLE_HEADER_LABELS))
@@ -208,7 +223,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.tableScan.setShowGrid(False)
         install_table_copy(
             self.tableScan,
-            on_copied=lambda text: self.lblcenter.setText(text if len(text) <= 20 else text[:20] + '...')
+            on_copied=lambda text: self.lblcenter.setText(text if len(text) <= 20 else text[:20] + '...'),
+            extra_actions_provider=self._table_extra_actions,
         )
 
         '''
@@ -579,16 +595,112 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.lblcenter.setText(display)
         copy_to_clipboard(full_cell)
 
+    def selected_devices(self):
+        """Return deduplicated Device objects for all currently selected rows."""
+        sel_model = self.tableScan.selectionModel()
+        rows = []
+        if sel_model is not None:
+            rows = sorted({
+                idx.row()
+                for idx in sel_model.selectedRows()
+                if 0 <= idx.row() < len(self.scanner.devices)
+            })
+        if not rows:
+            cur = self.tableScan.currentRow()
+            if 0 <= cur < len(self.scanner.devices) and self.tableScan.selectedItems():
+                rows = [cur]
+        return [self.scanner.devices[r] for r in rows]
+
+    def toggle_select_filtered(self):
+        """Select or deselect all currently visible non-admin device rows."""
+        visible_rows = [
+            r for r, dev in enumerate(self.scanner.devices)
+            if not dev.admin and not self.tableScan.isRowHidden(r)
+        ]
+        if not visible_rows:
+            return
+        sel_model = self.tableScan.selectionModel()
+        currently_selected = {idx.row() for idx in sel_model.selectedRows()} if sel_model else set()
+        if all(r in currently_selected for r in visible_rows):
+            self.tableScan.clearSelection()
+            return
+        self.tableScan.clearSelection()
+        from PyQt6.QtCore import QItemSelectionModel
+        for r in visible_rows:
+            model_idx = self.tableScan.model().index(r, 0)
+            sel_model.select(model_idx, QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
+
+    def is_whitelisted(self, mac: str) -> bool:
+        return bool(mac and mac.upper() in self.whitelist)
+
+    def toggle_whitelist(self, mac: str) -> bool:
+        """Toggle a device MAC in the persistent whitelist. Returns new whitelisted state."""
+        norm = mac.upper()
+        if norm in self.whitelist:
+            self.whitelist.discard(norm)
+            added = False
+            self.log(f'Removed {norm} from whitelist', 'white')
+        else:
+            self.whitelist.add(norm)
+            added = True
+            if norm in self.killer.killed:
+                victim = self.killer.killed[norm]
+                self.killer.unkill(victim)
+                set_settings('killed', list(self.killer.killed) * self.remember)
+            self.log(f'Whitelisted {norm}', 'aqua')
+        set_settings('whitelist', sorted(self.whitelist))
+        dev_win = self.device_windows.get(norm)
+        if dev_win is not None and dev_win.device and dev_win.device.mac == norm:
+            dev_win.chkWhitelist.blockSignals(True)
+            dev_win.chkWhitelist.setChecked(added)
+            dev_win.chkWhitelist.blockSignals(False)
+        self.showDevices()
+        return added
+
+    def _table_extra_actions(self, menu, pos):
+        item = self.tableScan.itemAt(pos)
+        if item is None:
+            return []
+        row = item.row()
+        if row < 0 or row >= len(self.scanner.devices):
+            return []
+        dev = self.scanner.devices[row]
+        if dev.admin:
+            return []
+        menu.addSeparator()
+        label = 'Remove from Whitelist' if self.is_whitelisted(dev.mac) else 'Add to Whitelist'
+        act_wl = menu.addAction(label)
+        return [(act_wl, lambda mac=dev.mac: self.toggle_whitelist(mac))]
+
     def deviceClicked(self):
         """
-        Disable kill, unkill buttons when admins, watched, or throttled devices are selected
+        Enable kill/unkill buttons when at least one eligible device is selected.
         """
-        device = self.current_index()
-        is_admin = device.admin
-        is_watched = device.mac in self.watched_devices
-        is_throttled = device.mac in self.throttled_devices
-        self.btnKill.setEnabled(not (is_admin or is_watched or is_throttled))
-        self.btnUnkill.setEnabled(not (is_admin or is_watched or is_throttled))
+        devs = self.selected_devices()
+        if not devs:
+            self.btnKill.setEnabled(False)
+            self.btnUnkill.setEnabled(False)
+            return
+
+        can_kill = any(
+            not d.admin
+            and d.mac not in self.watched_devices
+            and d.mac not in self.throttled_devices
+            and d.mac not in self.whitelist
+            for d in devs
+        )
+        can_unkill = any(
+            not d.admin
+            and d.mac not in self.watched_devices
+            and d.mac not in self.throttled_devices
+            and (d.mac in self.killer.killed or len(devs) == 1)
+            for d in devs
+        )
+        if len(devs) == 1 and devs[0].mac in self.whitelist:
+            can_kill = False
+            can_unkill = False
+        self.btnKill.setEnabled(can_kill)
+        self.btnUnkill.setEnabled(can_unkill)
 
     def deviceDoubleClicked(self):
         """
@@ -643,6 +755,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
             return f'Type: {device.type} · Watched (URL/traffic watcher active)'
         if device.mac in self.killer.killed:
             return f'Type: {device.type} · Killed (internet access blocked)'
+        if device.mac in self.whitelist:
+            return f'Type: {device.type} · Whitelisted (protected from Kill / Kill All)'
         return f'Type: {device.type} · Active (normal)'
 
     def fillTableRow(self, row, device):
@@ -657,6 +771,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
             colors = ['#ffff00', '#000000']
         elif device.mac in self.killer.killed:
             colors = ['#ff0000', '#ffffff']
+        elif device.mac in self.whitelist:
+            colors = ['#2980b9', '#ffffff']
         else:
             colors = []
 
@@ -771,7 +887,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         # First device in list is the router
         self.killer.router = self.scanner.router
 
-        excluded_macs = set(self.watched_devices.keys()) | set(self.throttled_devices.keys())
+        excluded_macs = set(self.watched_devices.keys()) | set(self.throttled_devices.keys()) | set(self.whitelist)
 
         # Re-kill paused and update to current devices
         self.killer.rekill_stored(self.scanner.devices, exclude_macs=excluded_macs)
@@ -792,68 +908,101 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
     def kill(self):
         """
-        Apply ARP spoofing to selected device
+        Apply ARP/NDP spoofing to one or more selected devices.
         """
         if not self.connected():
             return
 
-        if not self.tableScan.selectedItems():
+        devs = self.selected_devices()
+        if not devs:
             self.log('No device selected', 'red')
             return
 
-        device = self.current_index()
-
-        if device.mac in self.watched_devices:
-            MsgType.WARN(
-                self,
-                'Cannot Kill Device!',
-                'This device is currently being watched.\nStop watching it first to kill it.'
-            )
-            return
-
-        if device.mac in self.throttled_devices:
-            MsgType.WARN(
-                self,
-                'Cannot Kill Device!',
-                'This device is currently bandwidth-limited.\nStop limiting it first to kill it.'
-            )
-            return
+        if len(devs) == 1:
+            device = devs[0]
+            if device.admin:
+                self.log('Admin device cannot be killed', 'red')
+                return
+            if device.mac in self.whitelist:
+                MsgType.WARN(
+                    self,
+                    'Device is Whitelisted!',
+                    'This device is on the whitelist.\nRemove it from the whitelist first to kill it.'
+                )
+                return
+            if device.mac in self.watched_devices:
+                MsgType.WARN(
+                    self,
+                    'Cannot Kill Device!',
+                    'This device is currently being watched.\nStop watching it first to kill it.'
+                )
+                return
+            if device.mac in self.throttled_devices:
+                MsgType.WARN(
+                    self,
+                    'Cannot Kill Device!',
+                    'This device is currently bandwidth-limited.\nStop limiting it first to kill it.'
+                )
+                return
 
         if self.ip_forwarding_enabled:
             if not self.request_disable_ip_forwarding():
                 return
             self.showDevices()
 
-        if device.mac in self.killer.killed:
-            self.log('Device is already killed', 'red')
+        killed_now = []
+        for device in devs:
+            if (
+                device.admin
+                or device.mac in self.whitelist
+                or device.mac in self.watched_devices
+                or device.mac in self.throttled_devices
+                or device.mac in self.killer.killed
+            ):
+                continue
+            self.killer.kill(device)
+            killed_now.append(device)
+
+        if not killed_now:
+            self.log('Selected device(s) already killed or protected', 'red')
             return
 
-        self.killer.kill(device)
         set_settings('killed', list(self.killer.killed) * self.remember)
-        self.log('Killed ' + device.ip, 'fuchsia')
+        if len(killed_now) == 1:
+            self.log('Killed ' + killed_now[0].ip, 'fuchsia')
+        else:
+            self.log(f'Killed {len(killed_now)} devices', 'fuchsia')
 
         self.showDevices()
 
     def unkill(self):
         """
-        Disable ARP spoofing on previously spoofed devices
+        Disable ARP/NDP spoofing on one or more selected devices.
         """
         if not self.connected():
             return
 
-        if not self.tableScan.selectedItems():
+        devs = self.selected_devices()
+        if not devs:
             self.log('No device selected', 'red')
             return
 
-        device = self.current_index()
+        unkilled_now = []
+        for device in devs:
+            if device.mac not in self.killer.killed:
+                continue
+            self.killer.unkill(device)
+            unkilled_now.append(device)
 
-        if device.mac not in self.killer.killed:
-            self.log('Device is already unkilled', 'red')
+        if not unkilled_now:
+            self.log('Selected device(s) already unkilled', 'red')
             return
 
-        self.killer.unkill(device)
         set_settings('killed', list(self.killer.killed) * self.remember)
-        self.log('Unkilled ' + device.ip, 'lime')
+        if len(unkilled_now) == 1:
+            self.log('Unkilled ' + unkilled_now[0].ip, 'lime')
+        else:
+            self.log(f'Unkilled {len(unkilled_now)} devices', 'lime')
 
         self.showDevices()
 
@@ -869,7 +1018,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
                 return
             self.showDevices()
 
-        excluded_macs = set(self.watched_devices.keys()) | set(self.throttled_devices.keys())
+        excluded_macs = set(self.watched_devices.keys()) | set(self.throttled_devices.keys()) | set(self.whitelist)
         self.killer.kill_all(self.scanner.devices, exclude_macs=excluded_macs)
         set_settings('killed', list(self.killer.killed) * self.remember)
         self.log('Killed All devices', 'fuchsia')

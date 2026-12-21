@@ -3,6 +3,7 @@ import csv
 from datetime import datetime
 from PyQt6.QtCore import QPointF, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -260,6 +261,11 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         self.gridLayout.addWidget(self.groupIpv6, 1, 0, 1, 1)
         self.gridLayout.addWidget(self.groupBox_2, 2, 0, 1, 1)
         self.gridLayout.addWidget(self.groupBox_3, 3, 0, 1, 1)
+
+        # Whitelist toggle inside Nickname/Device Options box
+        self.chkWhitelist = QCheckBox("Whitelist (protect from Kill / Kill All)", parent=self.groupBox_3)
+        self.chkWhitelist.toggled.connect(self._on_whitelist_toggled)
+        self.gridLayout_3.addWidget(self.chkWhitelist, 2, 0, 1, 2)
 
         self.btnChange.clicked.connect(self.changeName)
         self.btnReset.clicked.connect(self.resetName)
@@ -715,6 +721,13 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
             self.elmocut.showDevices()
             self.elmocut.log(f'Removed limit for {self.device.ip}', 'lime')
 
+    def _on_whitelist_toggled(self, checked):
+        if self.device is None:
+            return
+        is_wl = self.elmocut.is_whitelisted(self.device.mac)
+        if bool(checked) != is_wl:
+            self.elmocut.toggle_whitelist(self.device.mac)
+
     def load(self, device, current_row):
         if device.name and device.name != '-':
             display = device.name
@@ -739,6 +752,10 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         is_watching = device.mac in self.elmocut.watched_devices
         self.btnStartWatch.setEnabled(not is_watching)
         self.btnStopWatch.setEnabled(is_watching)
+
+        self.chkWhitelist.blockSignals(True)
+        self.chkWhitelist.setChecked(self.elmocut.is_whitelisted(device.mac))
+        self.chkWhitelist.blockSignals(False)
         if is_watching:
             if not self._traffic_timer.isActive():
                 self._traffic_timer.start()

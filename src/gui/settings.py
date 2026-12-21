@@ -121,6 +121,7 @@ class Settings(QMainWindow, Ui_MainWindow):
             nicknames.nicknames_database,
             is_ip_forward,
             hide_suffix,
+            sorted(self.elmocut.whitelist),
         ])
 
         old_iface = self.elmocut.scanner.iface.name
@@ -242,11 +243,12 @@ class Settings(QMainWindow, Ui_MainWindow):
             Buttons.YES | Buttons.NO
         )
 
-        # Preserve nicknames if user chose NO
+        # Preserve nicknames and whitelist if user chose NO
         if nickname_prompt == Buttons.NO:
             nicknames = Nicknames()
             vals = SETTINGS_VALS[:]
             vals[SETTINGS_KEYS.index('nicknames')] = nicknames.nicknames_database
+            vals[SETTINGS_KEYS.index('whitelist')] = sorted(self.elmocut.whitelist)
             export_settings(vals)
         else:
             export_settings()
@@ -292,6 +294,7 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.elmocut.autoupdate = s['autoupdate']
         self.elmocut.ip_forwarding_enabled = s['ip_forwarding']
         self.elmocut.hide_dns_suffix = s.get('hide_dns_suffix', True)
+        self.elmocut.whitelist = {m.upper() for m in s.get('whitelist', []) if m}
         max_hosts = max(1, self.elmocut.scanner.get_max_host_count())
         cnt = s['count']
         if cnt <= 0 or cnt >= max_hosts or (cnt in (254, 255) and max_hosts > 255):

@@ -95,10 +95,11 @@ def clickable(widget):
     return _filter.clicked
 
 
-def install_table_copy(table, on_copied=None):
+def install_table_copy(table, on_copied=None, extra_actions_provider=None):
     """
     Enable Ctrl+C and a right-click context menu (Copy Cell / Copy Row)
     on any QTableWidget so all fields can be copied effortlessly.
+    Optional extra_actions_provider(menu, pos) may return [(QAction, callable), ...].
     """
     def _copy_cell():
         item = table.currentItem()
@@ -128,11 +129,19 @@ def install_table_copy(table, on_copied=None):
         menu = QMenu(table)
         act_cell = menu.addAction('Copy Cell')
         act_row = menu.addAction('Copy Row')
+        extra_handlers = []
+        if callable(extra_actions_provider):
+            extra_handlers = list(extra_actions_provider(menu, pos) or [])
         chosen = menu.exec(table.viewport().mapToGlobal(pos))
         if chosen == act_cell:
             _copy_cell()
         elif chosen == act_row:
             _copy_row()
+        else:
+            for act, handler in extra_handlers:
+                if chosen == act and callable(handler):
+                    handler()
+                    break
 
     table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     table.customContextMenuRequested.connect(_show_menu)

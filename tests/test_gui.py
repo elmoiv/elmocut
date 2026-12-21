@@ -397,7 +397,7 @@ def test_main_window_live_device_filter(qapp, isolate_settings):
 
     win.txtSearch.clear()
     assert all(not win.tableScan.isRowHidden(r) for r in range(4))
-    assert len(win._shortcuts) == 5
+    assert len(win._shortcuts) == 6
     win.tray_icon.hide()
 
 
@@ -434,6 +434,65 @@ def test_close_event_full_shutdown_without_sigterm(qapp, isolate_settings):
          patch('gui.main.force_close') as mock_fc:
         win.close()
     mock_fc.assert_called_once()
+
+
+def test_multi_selection_and_whitelist(qapp, isolate_settings):
+    from PyQt6.QtWidgets import QAbstractItemView
+
+    win, _ = _make_gui(qapp)
+    devices = _sample_devices()
+    win.scanner.devices = devices
+    win.showDevices()
+
+    assert win.tableScan.selectionMode() == QAbstractItemView.SelectionMode.ExtendedSelection
+
+    # Filter to 'my-desktop' and toggle_select_filtered selects only row 2
+    win.txtSearch.setText('my-desktop')
+    win.toggle_select_filtered()
+    assert [d.mac for d in win.selected_devices()] == [devices[2].mac]
+    # Toggling again clears selection
+    win.toggle_select_filtered()
+    assert win.selected_devices() == []
+
+    # Clear filter -> toggle_select_filtered selects all non-admin rows (2 and 3)
+    win.txtSearch.clear()
+    win.toggle_select_filtered()
+    assert {d.mac for d in win.selected_devices()} == {devices[2].mac, devices[3].mac}
+
+    with patch.object(win, 'connected', return_value=True), \
+         patch.object(win.killer, 'kill', side_effect=lambda d: win.killer.killed.__setitem__(d.mac, d)), \
+         patch.object(win.killer, 'unkill', side_effect=lambda d: win.killer.killed.pop(d.mac, None)), \
+         patch.object(win.killer, 'kill_all', side_effect=lambda ds, exclude_macs=frozenset(): [
+             win.killer.killed.__setitem__(d.mac, d) for d in ds if not d.admin and d.mac not in exclude_macs
+         ]):
+        # Multi-select kill kills both selected devices
+        win.kill()
+        assert devices[2].mac in win.killer.killed
+        assert devices[3].mac in win.killer.killed
+
+        # Whitelisting a killed device automatically unkills it and persists
+        assert win.toggle_whitelist(devices[2].mac) is True
+        assert devices[2].mac not in win.killer.killed
+        assert devices[2].mac in get_settings('whitelist')
+        assert win.tableScan.item(2, 0).background().color().name() == '#2980b9'
+        assert 'Whitelisted' in win.tableScan.item(2, 0).toolTip()
+
+        # killAll skips whitelisted device
+        win.killer.killed.clear()
+        win.killAll()
+        assert devices[2].mac not in win.killer.killed
+        assert devices[3].mac in win.killer.killed
+
+        # Multi-select unkill unkills row 3
+        win.toggle_select_filtered()
+        win.unkill()
+        assert devices[3].mac not in win.killer.killed
+
+        # Remove from whitelist
+        assert win.toggle_whitelist(devices[2].mac) is False
+        assert devices[2].mac not in get_settings('whitelist')
+
+    win.tray_icon.hide()
 
 
 def test_live_device_discovered_slot_inserts_and_updates(qapp, isolate_settings):
