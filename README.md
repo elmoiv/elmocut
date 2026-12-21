@@ -209,13 +209,19 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
   ```
 - **Run**:
   ```bash
-  ./run.sh
+  ./run_linux.sh
   ```
   - Pass `--no-elevate --no-priv-check` to inspect the UI without root privileges (network actions require root/capabilities).
   - Alternatively, grant capabilities once to avoid `sudo` on every launch:
     ```bash
     sudo setcap cap_net_raw,cap_net_admin=eip "$(readlink -f .venv/bin/python)"
     ```
+- **Build `.deb` installer**:
+  ```bash
+  .venv/bin/pip install pyinstaller
+  ./build_linux.sh --no-pause
+  ```
+  Creates `output/elmocut_<version>_<arch>.deb` (includes `.desktop` entry and `pkexec` Polkit policy).
 - **Config location**: `~/.config/elmocut/elmocut.json` (override with `ELMOCUT_CONFIG_DIR`).
 - **Autostart**: `~/.config/autostart/elmocut.desktop`.
 - **Tests**:
@@ -227,19 +233,23 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
 ### Windows
  - Install requirements via pip: `pip install -r requirements.txt`
  - Ensure that `pyuic6` is in PATH
- - Click on `RUN.bat`
+ - Click on `run_windows.bat`
 
 ## Build From Source
- - **Required**:
+- **Linux (`.deb` + bundle)**:
+  - Install `pyinstaller` (`pip install pyinstaller`) and ensure `dpkg-deb` is available
+  - Run `./build_linux.sh` (calls `build.py`)
+- **Windows (`.exe` + Inno Setup installer)**:
+  - **Required**:
     - PyInstaller: `pip install pyinstaller`
     - MinGW-w64 gcc compiler: [Download](https://netix.dl.sourceforge.net/project/mingw-w64/Toolchains%20targetting%20Win32/Personal%20Builds/mingw-builds/installer/mingw-w64-install.exe)
- - **Optionals**:
+  - **Optionals**:
     - UPX: [Download](https://github.com/upx/upx/releases/download/v3.96/upx-3.96-win64.zip)
     - Inno Setup: [Download](https://files.jrsoftware.org/is/6/innosetup-6.0.3.exe)
 
 ***Make sure that all of the above are in PATH in order to build elmoCut without issues***
 
-Now run: `BUILD.bat`
+Now run: `build_windows.bat`
 
 
 ## TODO

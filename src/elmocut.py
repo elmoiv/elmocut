@@ -63,7 +63,7 @@ def main(argv=None):
             'elmoCut - Privileges Required',
             'elmoCut needs root privileges (or CAP_NET_RAW + CAP_NET_ADMIN)\n'
             'to perform ARP/NDP scanning, device killing, and URL watching.\n\n'
-            'Recommended: launch with ./run.sh (uses sudo/pkexec).\n\n'
+            'Recommended: launch with ./run_linux.sh (uses sudo/pkexec).\n\n'
             'Continue anyway in limited mode?',
             MsgIcon.WARN,
             icon,
