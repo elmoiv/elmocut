@@ -474,7 +474,7 @@ def test_multi_selection_and_whitelist(qapp, isolate_settings):
         assert win.toggle_whitelist(devices[2].mac) is True
         assert devices[2].mac not in win.killer.killed
         assert devices[2].mac in get_settings('whitelist')
-        assert win.tableScan.item(2, 0).background().color().name() == '#2980b9'
+        assert win.tableScan.item(2, 0).background().color().name() == '#00ff00'
         assert 'Whitelisted' in win.tableScan.item(2, 0).toolTip()
 
         # killAll skips whitelisted device

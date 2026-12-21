@@ -114,7 +114,7 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
   - Dual-stack ARP (IPv4) + NDP (`ICMPv6ND_NA`) spoofing and restoration on exit/stop.
   - Automatic dual-stack forwarding (including temporary `iptables`/`ip6tables` `FORWARD` rules on Linux so UFW does not drop sniffed traffic, and `accept_ra=2` for IPv6).
 - **Per-device Bandwidth Throttling**: Set Download & Upload limits (KB/s) directly inside the Device window (Linux kernel `tc` HTB + Windows userspace token-bucket forwarder). Throttled devices are highlighted in **orange** in the main list.
-- **Multi-selection & Persistent Whitelist**: Select multiple devices (`Ctrl+Click`, `Shift+Click`, click-drag, or `Select All` / `Ctrl+A` for visible filtered rows) to kill/unkill together. Whitelist trusted devices via right-click menu or `DeviceWindow` to protect them from `Kill` / `Kill All` (**blue** row highlight).
+- **Multi-selection & Persistent Whitelist**: Select multiple devices (`Ctrl+Click`, `Shift+Click`, click-drag, or `Select All` / `Ctrl+A` for visible filtered rows) to kill/unkill together. Whitelist trusted devices via right-click menu or `DeviceWindow` to protect them from `Kill` / `Kill All` (**green** row highlight).
 - **Opt-in Auto-Kill for New Hosts & Online/Offline Timer**: Automatically block newly discovered non-whitelisted devices (**Settings → Auto-kill newly discovered devices**), and schedule per-device countdown timers (**Block for / Allow for**) inside `DeviceWindow`.
 - Live background device discovery (passively adds newly appearing devices via ARP, NDP, and DHCP without waiting for a manual scan).
 - Enhanced **URL / Traffic Watcher**:
@@ -203,11 +203,10 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
 
 | Row Color | Meaning |
 | :--- | :--- |
-| 🟢 **Green** | **Your own device (`Me`)** (protected admin device) |
+| 🟢 **Green** | **Your own device (`Me`) or Whitelisted** (protected from `Kill` and `Kill All`) |
 | 🟡 **Yellow** | **Watched** (URL / traffic watcher is actively capturing this device) |
 | 🟠 **Orange** | **Bandwidth-limited** (Download and/or Upload speed is actively throttled) |
 | 🔴 **Red** | **Killed** (blocked from internet access via ARP/NDP spoofing) |
-| 🔵 **Blue** | **Whitelisted** (protected from `Kill` and `Kill All`) |
 | 🟣 **Purple** | **Router / Gateway** (protected admin device) |
 | ⚪ **Default (no highlight)** | **Normal active device** (connected, not blocked, watched, or throttled) |
  

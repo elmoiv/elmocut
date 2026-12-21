@@ -885,7 +885,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         elif device.mac in self.killer.killed:
             colors = ['#ff0000', '#ffffff']
         elif device.mac in self.whitelist:
-            colors = ['#2980b9', '#ffffff']
+            colors = ['#00ff00', '#000000']
         else:
             colors = []
 
