@@ -191,3 +191,34 @@ def test_msg_box_argument_order_and_elmocut_calls(qapp):
 
     assert rc == 1
     assert captured and captured[0][1] == MsgIcon.WARN and captured[0][2] is True
+
+
+def test_windows_npcap_and_mutex_single_instance(tmp_path):
+    import tools.utils_gui as ug
+
+    # Npcap found in System32\Npcap even if SysWOW64\Npcap doesn't exist
+    sys32_npcap = tmp_path / 'System32' / 'Npcap'
+    sys32_npcap.mkdir(parents=True)
+    with patch.object(ug, 'IS_WINDOWS', True), \
+         patch.dict('os.environ', {'WINDIR': str(tmp_path)}), \
+         patch.object(ug, 'NPCAP_PATH', str(tmp_path / 'SysWOW64' / 'Npcap')):
+        assert ug.npcap_exists() is True
+
+    # Windows Named Mutex single-instance lock (works with --onefile)
+    fake_kernel32 = SimpleNamespace(
+        CreateMutexW=lambda _sa, _own, _name: 12345,
+        GetLastError=lambda: 0,
+        CloseHandle=lambda _h: True,
+    )
+    fake_ctypes = SimpleNamespace(windll=SimpleNamespace(kernel32=fake_kernel32))
+    with patch.object(ug, 'IS_WINDOWS', True), \
+         patch.object(ug, 'ctypes', fake_ctypes, create=True):
+        ug._win_mutex_handle = None
+        assert ug.duplicate_elmocut() is False
+        assert ug._win_mutex_handle == 12345
+        ug.release_instance_lock()
+        assert ug._win_mutex_handle is None
+
+        # Simulate ERROR_ALREADY_EXISTS (183)
+        fake_kernel32.GetLastError = lambda: 183
+        assert ug.duplicate_elmocut() is True

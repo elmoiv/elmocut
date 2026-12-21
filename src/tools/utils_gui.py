@@ -18,6 +18,7 @@ else:
 
 _settings_lock = threading.RLock()
 _instance_lock_fd = None
+_win_mutex_handle = None
 
 # Linux capability bit indices (include/uapi/linux/capability.h)
 _CAP_NET_ADMIN = 12
@@ -78,22 +79,54 @@ def has_network_privileges():
 
 def npcap_exists():
     """
-    Check for Npcap driver on Windows; always True on Linux (native AF_PACKET/libpcap).
+    Check for Npcap driver on Windows (System32, SysWOW64, or Sysnative);
+    always True on Linux (native AF_PACKET/libpcap).
     """
     if IS_WINDOWS:
-        return path.exists(NPCAP_PATH)
+        windir = os.environ.get('WINDIR', 'C:\\Windows')
+        candidates = (
+            NPCAP_PATH,
+            path.join(windir, 'System32', 'Npcap'),
+            path.join(windir, 'SysWOW64', 'Npcap'),
+            path.join(windir, 'Sysnative', 'Npcap'),
+        )
+        return any(path.exists(p) for p in candidates)
     return True
+
+
+def _win_try_acquire_mutex():
+    """Acquire a Windows Named Mutex; returns (acquired: bool, handle)."""
+    kernel32 = ctypes.windll.kernel32
+    # Use SetLastError(0) / GetLastError() via ctypes.get_last_error() or GetLastError()
+    handle = kernel32.CreateMutexW(None, False, 'Local\\elmoCut_SingleInstance_Mutex')
+    if not handle:
+        return True, None
+    ERROR_ALREADY_EXISTS = 183
+    if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+        kernel32.CloseHandle(handle)
+        return False, None
+    return True, handle
 
 
 def duplicate_elmocut(wait_for_release=False):
     """
     Check if another elmoCut instance is already running.
-    On Linux uses an exclusive non-blocking flock on LOCK_FILE_PATH.
+    - Windows: Named Mutex (works reliably with PyInstaller --onefile, --onedir, and python.exe)
+    - Linux: exclusive non-blocking flock on LOCK_FILE_PATH
     """
-    global _instance_lock_fd
+    global _instance_lock_fd, _win_mutex_handle
     if IS_WINDOWS:
-        tasklist = terminal('tasklist') or ''
-        return tasklist.lower().count('elmocut.exe') > 1
+        if _win_mutex_handle is not None:
+            return False
+        deadline = time.monotonic() + (2.5 if wait_for_release else 0.0)
+        while True:
+            acquired, handle = _win_try_acquire_mutex()
+            if acquired:
+                _win_mutex_handle = handle
+                return False
+            if time.monotonic() >= deadline:
+                return True
+            time.sleep(0.1)
 
     if _instance_lock_fd is not None:
         return False
@@ -125,9 +158,17 @@ def duplicate_elmocut(wait_for_release=False):
 
 
 def release_instance_lock():
-    """Release the single-instance lock file on Linux (no-op on Windows)."""
-    global _instance_lock_fd
-    if IS_WINDOWS or _instance_lock_fd is None:
+    """Release the single-instance lock (Named Mutex on Windows, flock on Linux)."""
+    global _instance_lock_fd, _win_mutex_handle
+    if IS_WINDOWS:
+        if _win_mutex_handle is not None:
+            try:
+                ctypes.windll.kernel32.CloseHandle(_win_mutex_handle)
+            except Exception:
+                pass
+            _win_mutex_handle = None
+        return
+    if _instance_lock_fd is None:
         return
     fd = _instance_lock_fd
     _instance_lock_fd = None
