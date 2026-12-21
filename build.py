@@ -483,7 +483,20 @@ def build_windows(version, is_gui=True, no_pause=False):
         f.write(iss_txt)
 
     print('>>> [Inno Setup] Packaging exe inside Setup file')
-    _ = os.popen('iscc tmp.iss').read()
+    iscc_cmd = shutil.which('iscc') or shutil.which('ISCC')
+    if not iscc_cmd:
+        candidates = [
+            os.path.join(os.environ.get('LOCALAPPDATA', ''), 'Programs', 'Inno Setup 6', 'ISCC.exe'),
+            r'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            r'C:\Program Files\Inno Setup 6\ISCC.exe',
+        ]
+        iscc_cmd = next((p for p in candidates if p and os.path.isfile(p)), None)
+
+    if iscc_cmd:
+        print(f'>>> Using Inno Setup: {iscc_cmd}')
+        subprocess.run([iscc_cmd, 'tmp.iss'], check=True)
+    else:
+        print('>>> [Warning] Inno Setup (ISCC.exe) not found — skipping Setup installer.')
 
     for tmp_f in ('tmp.txt', 'tmp.spec', 'tmp.iss'):
         if os.path.exists(tmp_f):
