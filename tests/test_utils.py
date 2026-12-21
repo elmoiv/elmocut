@@ -1,0 +1,167 @@
+from unittest.mock import MagicMock, patch
+
+from constants import GLOBAL_MAC
+from models.ifaces import NetFace
+from tools import utils
+
+
+def test_terminal_success_and_failure():
+    out = utils.terminal('echo hello-linux', quiet=True)
+    assert out is not None and out.strip() == 'hello-linux'
+
+    assert utils.terminal('echo silent', decode=False, quiet=True) is None
+    assert utils.terminal('exit 1', quiet=True) is None
+    assert utils.terminal('nonexistent_cmd_xyz_12345', quiet=True) is None
+
+
+def test_threaded_decorator():
+    box = []
+
+    @utils.threaded
+    def worker(val):
+        box.append(val)
+
+    t = worker(42)
+    t.join(timeout=2)
+    assert box == [42]
+
+
+def test_good_mac():
+    assert utils.good_mac('aa-bb-cc-dd-ee-ff') == 'AA:BB:CC:DD:EE:FF'
+    assert utils.good_mac(' 11:22:33:44:55:66 ') == '11:22:33:44:55:66'
+    assert utils.good_mac('') == ''
+    assert utils.good_mac(None) == ''
+
+
+def test_get_vendor_real_ouis_and_edge_cases():
+    # Known OUIs from exe/manuf (AVM / Intel / Google / Apple etc.)
+    assert utils.get_vendor('D4:24:DD:0E:C9:2B') != 'None'  # AVM / FRITZ!Box on real host
+    assert utils.get_vendor('84:C5:A6:3A:F7:14') != 'None'  # Intel on real host
+    assert utils.get_vendor('FF:FF:FF:FF:FF:FF') == 'None'
+    assert utils.get_vendor('00:00:00:00:00:00') == 'None'
+    assert utils.get_vendor('') == 'None'
+    assert utils.get_vendor(None) == 'None'
+    assert utils.get_vendor('not-a-mac') == 'None'
+
+
+def test_fallback_manuf_parser():
+    manuf_path = utils._resolve_manuf_path()
+    assert manuf_path is not None
+    parser = utils._FallbackManufParser(manuf_path)
+    assert parser.get_manuf('D4:24:DD:0E:C9:2B') is not None
+    assert parser.get_manuf('bad') is None
+
+
+def test_real_host_network_discovery():
+    ifaces = list(utils.get_ifaces())
+    assert len(ifaces) >= 1, 'Expected at least one active non-loopback Ethernet/Wi-Fi interface'
+    for iface in ifaces:
+        assert iface.name != 'lo'
+        assert not iface.ip.startswith('127.')
+        assert iface.mac != '00:00:00:00:00:00'
+
+    default = utils.get_default_iface()
+    assert default.name != 'NULL'
+    assert utils.get_iface_by_name(default.name).name == default.name
+    assert utils.get_my_ip(default.name) == default.ip
+
+    gw_ip = utils.get_gateway_ip(default.name)
+    assert gw_ip != '0.0.0.0'
+    gw_mac = utils.get_gateway_mac(default.ip, gw_ip, default.name)
+    assert gw_mac != GLOBAL_MAC
+    assert utils.is_connected(default) is True
+
+
+def test_get_ifaces_filters_lo_and_non_ethernet():
+    fake_addr = (
+        '1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever\n'
+        '2: tun0    inet 10.8.0.2/24 scope global tun0\\       valid_lft forever\n'
+        '3: eth0    inet 192.168.1.50/24 brd 192.168.1.255 scope global eth0\\       valid_lft forever\n'
+        '4: wlan0    inet 192.168.2.20/24 brd 192.168.2.255 scope global wlan0\\       valid_lft forever\n'
+    )
+
+    def fake_sysfs(p):
+        if 'tun0/type' in p:
+            return '65534'  # ARPHRD_NONE
+        if 'type' in p:
+            return '1'  # ARPHRD_ETHER
+        if 'eth0/address' in p:
+            return 'aa:bb:cc:11:22:33'
+        if 'wlan0/address' in p:
+            return 'dd:ee:ff:44:55:66'
+        return None
+
+    with patch('tools.utils.terminal', return_value=fake_addr), \
+         patch('tools.utils._read_sysfs', side_effect=fake_sysfs), \
+         patch('tools.utils.conf.route.resync'):
+        result = list(utils.get_ifaces())
+
+    names = [i.name for i in result]
+    assert names == ['eth0', 'wlan0']
+    assert result[0].ip == '192.168.1.50'
+    assert result[0].mac == 'AA:BB:CC:11:22:33'
+
+
+def test_get_gateway_mac_handles_missing_and_fallback():
+    assert utils.get_gateway_mac('192.168.1.5', '0.0.0.0', 'eth0') == GLOBAL_MAC
+
+    fake_neigh = '192.168.1.1 dev eth0 lladdr aa:bb:cc:dd:ee:01 REACHABLE\n'
+    with patch('tools.utils.terminal', return_value=fake_neigh):
+        assert utils.get_gateway_mac('192.168.1.5', '192.168.1.1', 'eth0') == 'AA:BB:CC:DD:EE:01'
+
+    # Ignore FAILED / INCOMPLETE and fall back to /proc/net/arp
+    with patch('tools.utils.terminal', return_value='192.168.1.1 dev eth0 FAILED\n'), \
+         patch('tools.utils._parse_proc_arp_mac', return_value='11:22:33:44:55:66'):
+        assert utils.get_gateway_mac('192.168.1.5', '192.168.1.1', 'eth0') == '11:22:33:44:55:66'
+
+    # Total miss falls back to GLOBAL_MAC
+    with patch('tools.utils.terminal', return_value=''), \
+         patch('tools.utils._parse_proc_arp_mac', return_value=None), \
+         patch('tools.utils.getmacbyip', side_effect=PermissionError('no cap')):
+        assert utils.get_gateway_mac('192.168.1.5', '192.168.1.1', 'eth0') == GLOBAL_MAC
+
+
+def test_is_connected_offline_and_null():
+    null_iface = NetFace({'name': 'NULL', 'guid': 'NULL', 'mac': GLOBAL_MAC, 'ips': ['0.0.0.0']})
+    assert utils.is_connected(null_iface) is False
+
+    fake_iface = NetFace({'name': 'eth0', 'guid': 'eth0', 'mac': 'AA:BB:CC:11:22:33', 'ips': ['192.168.1.10']})
+    with patch('tools.utils.get_my_ip', return_value='127.0.0.1'):
+        assert utils.is_connected(fake_iface) is False
+
+    with patch('tools.utils.get_my_ip', return_value='192.168.1.10'), \
+         patch('tools.utils.get_gateway_ip', return_value='0.0.0.0'), \
+         patch('tools.utils._read_sysfs', return_value='down'), \
+         patch('tools.utils.create_connection', side_effect=OSError('offline')):
+        assert utils.is_connected(fake_iface) is False
+
+
+def test_goto_uses_xdg_open_non_blocking():
+    with patch('shutil.which', return_value='/usr/bin/xdg-open'), \
+         patch('os.geteuid', return_value=1000), \
+         patch('subprocess.Popen') as mock_popen:
+        utils.goto('https://example.com')
+        mock_popen.assert_called_once()
+        args, kwargs = mock_popen.call_args
+        assert args[0] == ['/usr/bin/xdg-open', 'https://example.com']
+        assert kwargs.get('start_new_session') is True
+
+
+def test_goto_under_sudo_uses_sudo_user():
+    def fake_which(name):
+        return f'/usr/bin/{name}'
+
+    with patch('shutil.which', side_effect=fake_which), \
+         patch('os.geteuid', return_value=0), \
+         patch.dict('os.environ', {'SUDO_USER': 'bob'}), \
+         patch('subprocess.Popen') as mock_popen:
+        utils.goto('https://example.com')
+        args, _kwargs = mock_popen.call_args
+        assert args[0] == ['/usr/bin/sudo', '-u', 'bob', '/usr/bin/xdg-open', 'https://example.com']
+
+
+def test_goto_fallback_webbrowser():
+    with patch('shutil.which', return_value=None), \
+         patch('webbrowser.open') as mock_wb:
+        utils.goto('https://example.com')
+        mock_wb.assert_called_once_with('https://example.com')

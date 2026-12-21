@@ -1,19 +1,42 @@
+import os
+import shlex
+import sys
+
 from PyQt6.QtWidgets import QMainWindow
 from PyQt6.QtGui import QFont
 from PyQt6.QtCore import Qt
-from qdarkstyle import load_stylesheet
-import os
+
 from networking.diverter import ElmoDivert
-from tools.utils_gui import import_settings, export_settings, get_settings, \
-                            add_to_startup, remove_from_startup, set_settings, restart_gui_app
-from tools.qtools import MsgType, Buttons
-from tools.utils import get_ifaces, get_default_iface, get_iface_by_name
-
-from ui.ui_settings import Ui_MainWindow
-
 from networking.nicknames import Nicknames
-
+from tools.utils_gui import (
+    import_settings,
+    export_settings,
+    get_settings,
+    add_to_startup,
+    remove_from_startup,
+    set_settings,
+    restart_gui_app,
+)
+from tools.qtools import load_dark_stylesheet, MsgType, Buttons
+from tools.utils import get_ifaces, get_default_iface, get_iface_by_name
+from ui.ui_settings import Ui_MainWindow
 from constants import *
+
+
+def _monospace_font(size):
+    font = QFont('Consolas', size)
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    return font
+
+
+def _get_autostart_command():
+    if IS_WINDOWS:
+        return os.path.join(os.getcwd(), 'elmocut.exe')
+    if getattr(sys, 'frozen', False):
+        return shlex.quote(sys.executable)
+    script_path = os.path.abspath(sys.argv[0])
+    return f'{shlex.quote(sys.executable)} {shlex.quote(script_path)}'
+
 
 class Settings(QMainWindow, Ui_MainWindow):
     def __init__(self, elmocut, icon):
@@ -25,6 +48,9 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.setWindowIcon(icon)
         self.setupUi(self)
         self.setFixedSize(self.size())
+
+        if IS_LINUX:
+            self.chkAutostart.setText('Start on login')
 
         self.loadInterfaces()
 
@@ -38,36 +64,35 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.btnApply.clicked.connect(self.Apply)
         self.btnDefaults.clicked.connect(self.Defaults)
         self.btnUpdate.clicked.connect(self.checkUpdate)
-    
+
     def Apply(self, silent_apply=False):
         nicknames = Nicknames()
 
-        count         =  self.spinCount.value()
-        threads       =  self.spinThreads.value()
-        is_dark       =  self.rdbDark.isChecked()
-        is_autostart  =  self.chkAutostart.isChecked()
-        is_minimized  =  self.chkMinimized.isChecked()
-        is_remember   =  self.chkRemember.isChecked()
-        is_autoupdate =  self.chkAutoupdate.isChecked()
-        iface         =  self.comboInterface.currentText()
-        is_ip_forward =  self.chkIpForwarding.isChecked()
+        count         = self.spinCount.value()
+        threads       = self.spinThreads.value()
+        is_dark       = self.rdbDark.isChecked()
+        is_autostart  = self.chkAutostart.isChecked()
+        is_minimized  = self.chkMinimized.isChecked()
+        is_remember   = self.chkRemember.isChecked()
+        is_autoupdate = self.chkAutoupdate.isChecked()
+        iface         = self.comboInterface.currentText()
+        is_ip_forward = self.chkIpForwarding.isChecked()
 
-        exe_path = os.path.join(os.getcwd(), 'elmocut.exe')
+        exe_path = _get_autostart_command()
         if is_autostart:
             add_to_startup(exe_path)
         else:
             remove_from_startup()
 
         # Make sure that real-time killed devices are included
-        # If its user's first time to apply remember option
+        # if it's the user's first time applying the remember option
         killed_from_json = get_settings('killed')
         killed_from_elmo = list(self.elmocut.killer.killed)
         killed_all = list(set(killed_from_json + killed_from_elmo)) * is_remember
 
         old_ip_forward = get_settings('ip_forwarding')
 
-        export_settings(
-            [
+        export_settings([
             is_dark,
             count,
             is_autostart,
@@ -78,21 +103,41 @@ class Settings(QMainWindow, Ui_MainWindow):
             threads,
             iface,
             nicknames.nicknames_database,
-            is_ip_forward
-            ]
-        )
+            is_ip_forward,
+        ])
 
         old_iface = self.elmocut.scanner.iface.name
-        
+
         self.elmocut.iface = get_iface_by_name(iface)
         self.updateElmocutSettings()
-        # Fix horizontal headerfont reverts to normal after applying settings
-        self.elmocut.tableScan.horizontalHeader().setFont(QFont('Consolas', 11))
+        # Keep monospace header font after stylesheet change
+        self.elmocut.tableScan.horizontalHeader().setFont(_monospace_font(11))
 
         if is_ip_forward and not old_ip_forward:
             ElmoDivert.enable_ip_forwarding(self.elmocut.scanner.iface.name)
-            self.elmocut.killer.unkill_all()
+            self.elmocut.ip_forwarding_enabled = True
+            self.elmocut.killer.unkill_all(restore=True)
             set_settings('killed', [])
+
+            if IS_LINUX:
+                actual = ElmoDivert.is_ip_forwarding_enabled(self.elmocut.scanner.iface.name)
+                self.elmocut.ip_forwarding_enabled = actual
+                set_settings('ip_forwarding', actual)
+                self.chkIpForwarding.setChecked(actual)
+                self.elmocut.showDevices()
+                if not silent_apply:
+                    MsgType.INFO(
+                        self,
+                        'IP Forwarding Enabled' if actual else 'IP Forwarding Failed',
+                        'IP forwarding has been enabled.\n'
+                        'Killing devices is no longer effective, and all '
+                        'previously killed devices have been unkilled.'
+                        if actual else
+                        'Could not enable IP forwarding.\n'
+                        'Make sure elmoCut is running with root privileges.'
+                    )
+                self.close()
+                return
 
             MsgType.INFO(
                 self,
@@ -109,7 +154,28 @@ class Settings(QMainWindow, Ui_MainWindow):
 
         if not is_ip_forward and old_ip_forward:
             ElmoDivert.disable_ip_forwarding(self.elmocut.scanner.iface.name)
+            self.elmocut.ip_forwarding_enabled = False
             self.elmocut.stop_all_watching()
+
+            if IS_LINUX:
+                actual = ElmoDivert.is_ip_forwarding_enabled(self.elmocut.scanner.iface.name)
+                self.elmocut.ip_forwarding_enabled = actual
+                set_settings('ip_forwarding', actual)
+                self.chkIpForwarding.setChecked(actual)
+                self.elmocut.showDevices()
+                if not silent_apply:
+                    MsgType.INFO(
+                        self,
+                        'IP Forwarding Disabled' if not actual else 'IP Forwarding Failed',
+                        'IP forwarding has been disabled.\n'
+                        'URL watching is no longer effective, and all '
+                        'currently watched devices have been stopped.'
+                        if not actual else
+                        'Could not disable IP forwarding.\n'
+                        'Make sure elmoCut is running with root privileges.'
+                    )
+                self.close()
+                return
 
             MsgType.INFO(
                 self,
@@ -130,18 +196,16 @@ class Settings(QMainWindow, Ui_MainWindow):
                 'Apply Settings',
                 'New settings have been applied.'
             )
-        
-        if old_iface != iface:
+
+        if old_iface != iface and iface:
             MsgType.INFO(
                 self,
                 'Interface Changed',
                 'elmoCut will restart to apply new interface.'
             )
-
-            # Restart elmoCut via restart.exe
             restart_gui_app(self.elmocut)
             self.elmocut.quit_all()
-        
+
         self.close()
 
     def Defaults(self):
@@ -152,42 +216,46 @@ class Settings(QMainWindow, Ui_MainWindow):
             Buttons.YES | Buttons.NO
         ) == Buttons.NO:
             return
-        
+
         nickname_prompt = MsgType.WARN(
             self,
             'Default settings',
             'Do you want to reset devices nicknames?',
             Buttons.YES | Buttons.NO
         )
-        
-        # Check if user wants to keep nicknames or not
+
+        # Preserve nicknames if user chose NO
         if nickname_prompt == Buttons.NO:
             nicknames = Nicknames()
             vals = SETTINGS_VALS[:]
-            vals[-1] = nicknames.nicknames_database
+            vals[SETTINGS_KEYS.index('nicknames')] = nicknames.nicknames_database
             export_settings(vals)
         else:
             export_settings()
-        
+
         self.currentSettings()
         self.Apply()
 
     def updateElmocutSettings(self):
         s = import_settings()
         self.currentSettings()
-        
+
         self.elmocut.minimize = s['minimized']
         self.elmocut.remember = s['remember']
         self.elmocut.autoupdate = s['autoupdate']
         self.elmocut.ip_forwarding_enabled = s['ip_forwarding']
         self.elmocut.scanner.device_count = s['count']
         self.elmocut.scanner.max_threads = s['threads']
-        
-        self.elmocut.scanner.iface = get_iface_by_name(s['iface'])
-        self.elmocut.killer.iface = get_iface_by_name(s['iface'])
-        
-        self.elmocut.setStyleSheet(self.styleSheet())
-        self.elmocut.about_window.setStyleSheet(self.styleSheet())
+
+        resolved_iface = get_iface_by_name(s['iface'])
+        self.elmocut.scanner.iface = resolved_iface
+        self.elmocut.killer.iface = resolved_iface
+
+        stylesheet = self.styleSheet()
+        self.elmocut.setStyleSheet(stylesheet)
+        self.elmocut.about_window.setStyleSheet(stylesheet)
+        for win in list(self.elmocut.device_windows.values()):
+            win.setStyleSheet(stylesheet)
 
     def currentSettings(self):
         s = import_settings()
@@ -201,22 +269,20 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.spinThreads.setValue(s['threads'])
         self.sliderCount.setValue(s['count'])
         self.sliderThreads.setValue(s['threads'])
-        
+
         if not s['iface']:
             set_settings('iface', get_default_iface().name)
             s = import_settings()
-        
+
         index = self.comboInterface.findText(s['iface'], Qt.MatchFlag.MatchFixedString)
         self.comboInterface.setCurrentIndex(index * (index >= 0))
-        
-        self.setStyleSheet(load_stylesheet() if s['dark'] else '')
-    
+
+        self.setStyleSheet(load_dark_stylesheet() if s['dark'] else '')
+
     def checkUpdate(self):
         self.elmocut.update_thread.prompt_if_latest = True
         self.elmocut.update_thread.start()
-    
+
     def loadInterfaces(self):
         self.comboInterface.clear()
-        self.comboInterface.addItems(
-            [iface.name for iface in get_ifaces()]
-        )
+        self.comboInterface.addItems([iface.name for iface in get_ifaces()])

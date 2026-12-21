@@ -186,8 +186,38 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
 </table>
  
 ## Run From Source
+
+### Linux
+- **Requirements**:
+  - Python >= 3.10 (with `venv`)
+  - `iproute2` (`ip`), `iputils-ping` (`ping`), `libpcap`
+  - Qt6 runtime libraries (on Debian/Ubuntu/Parrot: `libxcb-cursor0`, `libxkbcommon-x11-0`, `libegl1`, `libgl1`)
+  - Root privileges (via `sudo` / `pkexec`) or `CAP_NET_RAW` + `CAP_NET_ADMIN` capabilities
+- **Setup**:
+  ```bash
+  python3 -m venv .venv
+  .venv/bin/pip install -r requirements.txt
+  ```
+- **Run**:
+  ```bash
+  ./run.sh
+  ```
+  - Pass `--no-elevate --no-priv-check` to inspect the UI without root privileges (network actions require root/capabilities).
+  - Alternatively, grant capabilities once to avoid `sudo` on every launch:
+    ```bash
+    sudo setcap cap_net_raw,cap_net_admin=eip "$(readlink -f .venv/bin/python)"
+    ```
+- **Config location**: `~/.config/elmocut/elmocut.json` (override with `ELMOCUT_CONFIG_DIR`).
+- **Autostart**: `~/.config/autostart/elmocut.desktop`.
+- **Tests**:
+  ```bash
+  .venv/bin/pip install pytest
+  QT_QPA_PLATFORM=offscreen .venv/bin/pytest -v
+  ```
+
+### Windows
  - Install requirements via pip: `pip install -r requirements.txt`
- - Ensure that `pyuic5` is in PATH
+ - Ensure that `pyuic6` is in PATH
  - Click on `RUN.bat`
 
 ## Build From Source

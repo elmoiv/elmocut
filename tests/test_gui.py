@@ -1,0 +1,258 @@
+import threading
+from unittest.mock import MagicMock, patch
+
+from PyQt6.QtGui import QColor
+from PyQt6.QtWidgets import QApplication
+
+from enums import DeviceType
+from models.device import Device
+from models.ifaces import NetFace
+from networking.nicknames import Nicknames
+from tools.qtools import Buttons, load_dark_stylesheet
+from tools.utils_gui import get_settings, set_settings
+
+
+def _make_gui(qapp):
+    fake_iface = NetFace({'name': 'wlp2s0', 'guid': 'wlp2s0', 'mac': '84:C5:A6:3A:F7:14', 'ips': ['192.168.1.5']})
+    with patch('tools.utils.get_ifaces', return_value=iter([fake_iface])), \
+         patch('gui.settings.get_ifaces', return_value=iter([fake_iface])), \
+         patch('gui.settings.get_default_iface', return_value=fake_iface), \
+         patch('gui.settings.get_iface_by_name', return_value=fake_iface), \
+         patch('networking.scanner.get_default_iface', return_value=fake_iface), \
+         patch('networking.killer.get_default_iface', return_value=fake_iface):
+        from gui.main import ElmoCut
+        win = ElmoCut()
+    return win, fake_iface
+
+
+def _sample_devices():
+    router = Device(ip='192.168.1.1', mac='AA:BB:CC:DD:EE:01', vendor='Router', dtype=DeviceType.ROUTER, name='', admin=True)
+    me = Device(ip='192.168.1.5', mac='84:C5:A6:3A:F7:14', vendor='Intel', dtype=DeviceType.OWNER, name='', admin=True)
+    u1 = Device(ip='192.168.1.10', mac='11:22:33:44:55:66', vendor='VeryLongVendorNameExceedingTwentyChars', dtype=DeviceType.USER, name='-', admin=False)
+    u2 = Device(ip='192.168.1.11', mac='22:33:44:55:66:77', vendor='Acme', dtype=DeviceType.USER, name='TV', admin=False)
+    return [router, me, u1, u2]
+
+
+def test_dark_stylesheet_loads_pyqt6(qapp):
+    qss = load_dark_stylesheet()
+    assert isinstance(qss, str)
+    assert len(qss) > 1000
+
+
+def test_main_window_init_and_tray_menu(qapp, isolate_settings):
+    win, _ = _make_gui(qapp)
+    assert win.tray_menu is not None
+    assert len(win.tray_menu.actions()) >= 5
+    assert win.settings_window.chkAutostart.text() == 'Start on login'
+    assert all(not btn.icon().isNull() for btn, *_ in win.buttons)
+    win.tray_icon.hide()
+
+
+def test_show_devices_colors_and_clamped_counts(qapp, isolate_settings):
+    win, _ = _make_gui(qapp)
+
+    # Empty list -> clamped to 0 devices (not -2)
+    win.scanner.devices = []
+    win.showDevices()
+    assert win.lblright.text().startswith('0 devices')
+
+    devices = _sample_devices()
+    win.scanner.devices = devices
+    win.killer.killed[devices[2].mac] = devices[2]
+    win.watched_devices[devices[3].mac] = MagicMock()
+    win.showDevices()
+
+    assert win.tableScan.rowCount() == 4
+    assert win.lblright.text() == '2 devices (1 killed)'
+    assert win.tableScan.item(0, 0).background().color() == QColor('#00ff00')
+    assert win.tableScan.item(1, 0).background().color() == QColor('#00ff00')
+    assert win.tableScan.item(2, 0).background().color() == QColor('#ff0000')
+    assert win.tableScan.item(3, 0).background().color() == QColor('#ffff00')
+    win.tray_icon.hide()
+
+
+def test_device_clicked_and_cell_clicked_clipboard(qapp, isolate_settings):
+    win, _ = _make_gui(qapp)
+    devices = _sample_devices()
+    win.scanner.devices = devices
+    win.watched_devices[devices[3].mac] = MagicMock()
+    win.showDevices()
+
+    # Admin row disables kill/unkill
+    win.tableScan.selectRow(0)
+    win.deviceClicked()
+    assert win.btnKill.isEnabled() is False
+    assert win.btnUnkill.isEnabled() is False
+
+    # Normal row enables kill/unkill
+    win.tableScan.selectRow(2)
+    win.deviceClicked()
+    assert win.btnKill.isEnabled() is True
+    assert win.btnUnkill.isEnabled() is True
+
+    # Watched row disables kill/unkill
+    win.tableScan.selectRow(3)
+    win.deviceClicked()
+    assert win.btnKill.isEnabled() is False
+    assert win.btnUnkill.isEnabled() is False
+
+    # Clicking long vendor cell truncates label but copies FULL string to clipboard
+    win.tableScan.selectRow(2)
+    win.cellClicked(2, 2)
+    assert win.lblcenter.text().endswith('...')
+    assert QApplication.clipboard().text() == 'VeryLongVendorNameExceedingTwentyChars'
+    win.tray_icon.hide()
+
+
+def test_kill_unkill_killall_unkillall_flows(qapp, isolate_settings):
+    win, _ = _make_gui(qapp)
+    devices = _sample_devices()
+    win.scanner.devices = devices
+    win.showDevices()
+
+    with patch.object(win, 'connected', return_value=True), \
+         patch.object(win.killer, 'kill', side_effect=lambda d: win.killer.killed.__setitem__(d.mac, d)), \
+         patch.object(win.killer, 'unkill', side_effect=lambda d: win.killer.killed.pop(d.mac, None)), \
+         patch.object(win.killer, 'kill_all', side_effect=lambda ds, exclude_macs=frozenset(): [
+             win.killer.killed.__setitem__(d.mac, d) for d in ds if not d.admin and d.mac not in exclude_macs
+         ]), \
+         patch.object(win.killer, 'unkill_all', side_effect=lambda restore=False: win.killer.killed.clear()):
+        win.tableScan.selectRow(2)
+        win.kill()
+        assert devices[2].mac in win.killer.killed
+
+        win.tableScan.selectRow(2)
+        win.unkill()
+        assert devices[2].mac not in win.killer.killed
+
+        win.killAll()
+        assert devices[2].mac in win.killer.killed
+        assert devices[3].mac in win.killer.killed
+        assert devices[0].mac not in win.killer.killed
+
+        win.unkillAll()
+        assert len(win.killer.killed) == 0
+
+    win.tray_icon.hide()
+
+
+def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings):
+    win, _ = _make_gui(qapp)
+    devices = _sample_devices()
+    win.scanner.devices = devices
+    win.showDevices()
+
+    win.tableScan.selectRow(2)
+    win.deviceDoubleClicked()
+    dev_win = win.device_windows[devices[2].mac]
+    assert dev_win.lblIP.text() == devices[2].ip
+    assert dev_win.lblMAC.text() == devices[2].mac
+
+    # Change nickname
+    dev_win.txtNickname.setText('GamingPC')
+    dev_win.changeName()
+    assert Nicknames().get_name(devices[2].mac) == 'GamingPC'
+    assert devices[2].name == 'GamingPC'
+
+    # Reset nickname
+    dev_win.resetName()
+    assert Nicknames().get_name(devices[2].mac) == '-'
+    assert devices[2].name == '-'
+
+    # Emit URL callback from a background worker thread (must safely update table on GUI thread)
+    dev_win.btnStartWatch.setEnabled(False)
+    dev_win.btnStopWatch.setEnabled(True)
+
+    def bg_emit():
+        dev_win.on_device_watched('kernel.org', 'HTTPS')
+        dev_win.on_device_watched(None, None)
+
+    t = threading.Thread(target=bg_emit)
+    t.start()
+    t.join(timeout=2)
+    qapp.processEvents()
+
+    assert dev_win.tableUrlWatch.rowCount() == 1
+    assert dev_win.tableUrlWatch.item(0, 1).text() == 'HTTPS'
+    assert dev_win.tableUrlWatch.item(0, 2).text() == 'kernel.org'
+    assert dev_win.btnStopWatch.isEnabled() is False
+    assert dev_win.btnStartWatch.isEnabled() is True
+
+    # Close event hides instead of destroying
+    dev_win.show()
+    dev_win.close()
+    assert dev_win.isVisible() is False
+    win.tray_icon.hide()
+
+
+def test_settings_defaults_preserves_nicknames_and_ip_forward_toggle(qapp, isolate_settings):
+    win, fake_iface = _make_gui(qapp)
+    s_win = win.settings_window
+
+    Nicknames().set_name('11:22:33:44:55:66', 'KeepMe')
+    set_settings('threads', 55)
+
+    # Defaults with NO to resetting nicknames -> MUST keep nicknames and NOT touch ip_forwarding
+    with patch('gui.settings.MsgType.WARN', side_effect=[Buttons.YES, Buttons.NO]), \
+         patch('gui.settings.MsgType.INFO'), \
+         patch('gui.settings.get_iface_by_name', return_value=fake_iface), \
+         patch('gui.settings.get_default_iface', return_value=fake_iface):
+        s_win.Defaults()
+
+    assert get_settings('threads') == 12
+    assert get_settings('nicknames') == {'11:22:33:44:55:66': 'KeepMe'}
+    assert get_settings('ip_forwarding') is False
+
+    # Enable IP forwarding on Linux applies immediately without restart_gui_app
+    s_win.chkIpForwarding.setChecked(True)
+    with patch('gui.settings.ElmoDivert.enable_ip_forwarding') as mock_en, \
+         patch('gui.settings.ElmoDivert.is_ip_forwarding_enabled', return_value=True), \
+         patch('gui.settings.restart_gui_app') as mock_restart, \
+         patch('gui.settings.MsgType.INFO'), \
+         patch('gui.settings.get_iface_by_name', return_value=fake_iface):
+        s_win.Apply(silent_apply=True)
+
+    mock_en.assert_called_once_with('wlp2s0')
+    mock_restart.assert_not_called()
+    assert win.ip_forwarding_enabled is True
+    assert get_settings('ip_forwarding') is True
+
+    # Toggle autostart ON creates .desktop entry
+    s_win.chkAutostart.setChecked(True)
+    with patch('gui.settings.ElmoDivert.is_ip_forwarding_enabled', return_value=True), \
+         patch('gui.settings.get_iface_by_name', return_value=fake_iface):
+        s_win.Apply(silent_apply=True)
+    assert isolate_settings['autostart_desktop'].exists()
+
+    # Toggle theme to Light updates main, about, and device windows
+    s_win.rdbLight.setChecked(True)
+    with patch('gui.settings.get_iface_by_name', return_value=fake_iface):
+        s_win.Apply(silent_apply=True)
+    assert win.styleSheet() == ''
+    assert win.about_window.styleSheet() == ''
+
+    win.tray_icon.hide()
+
+
+def test_sync_ip_forwarding_and_about_window(qapp, isolate_settings):
+    win, _ = _make_gui(qapp)
+    with patch('networking.diverter.ElmoDivert.is_ip_forwarding_enabled', return_value=True):
+        win.sync_ip_forwarding_state()
+    assert win.ip_forwarding_enabled is True
+    assert get_settings('ip_forwarding') is True
+    assert win.settings_window.chkIpForwarding.isChecked() is True
+
+    win.openAbout()
+    assert win.about_window.isVisible() is True
+    assert 'elmoCut v' in win.about_window.lblAppName.text()
+    win.about_window.hide()
+    win.tray_icon.hide()
+
+
+def test_close_event_full_shutdown_without_sigterm(qapp, isolate_settings):
+    win, _ = _make_gui(qapp)
+    win.minimize = False
+    with patch('gui.main.QMessageBox.information'), \
+         patch('gui.main.force_close') as mock_fc:
+        win.close()
+    mock_fc.assert_called_once()

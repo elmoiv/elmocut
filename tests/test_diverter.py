@@ -1,0 +1,178 @@
+import time
+from unittest.mock import MagicMock, patch
+
+from scapy.all import ARP, DNS, DNSQR, Ether, IP, Raw, TCP, UDP
+
+from networking.diverter import ElmoDivert
+
+
+def _build_tls_client_hello(hostname: str) -> bytes:
+    """Build a minimal valid TLS 1.2 ClientHello containing an SNI extension."""
+    name_bytes = hostname.encode('utf-8')
+    server_name = b'\x00' + len(name_bytes).to_bytes(2, 'big') + name_bytes
+    sni_list = len(server_name).to_bytes(2, 'big') + server_name
+    sni_ext = b'\x00\x00' + len(sni_list).to_bytes(2, 'big') + sni_list
+    extensions = len(sni_ext).to_bytes(2, 'big') + sni_ext
+
+    body = (
+        b'\x03\x03'               # TLS 1.2 version
+        + b'\x00' * 32            # random
+        + b'\x00'                 # session_id len
+        + b'\x00\x02\x13\x01'     # cipher suites (1 suite)
+        + b'\x01\x00'             # compression methods
+        + extensions
+    )
+    handshake = b'\x01' + len(body).to_bytes(3, 'big') + body
+    record = b'\x16\x03\x01' + len(handshake).to_bytes(2, 'big') + handshake
+    return record
+
+
+def _make_divert(callback=None):
+    return ElmoDivert(
+        victim_ip='192.168.1.20',
+        gateway_ip='192.168.1.1',
+        interface='wlp2s0',
+        victim_mac='11:22:33:44:55:66',
+        router_mac='AA:BB:CC:DD:EE:01',
+        my_mac='84:C5:A6:3A:F7:14',
+        callback=callback,
+    )
+
+
+def test_is_ip_forwarding_enabled_real_and_mocked():
+    # Real kernel read should return a bool without raising
+    real = ElmoDivert.is_ip_forwarding_enabled('wlp2s0')
+    assert isinstance(real, bool)
+
+    # Both global and interface enabled -> True
+    with patch('networking.diverter._read_proc_file', side_effect=['1', '1']), \
+         patch('os.path.exists', return_value=True):
+        assert ElmoDivert.is_ip_forwarding_enabled('wlp2s0') is True
+
+    # Global enabled, interface disabled -> False
+    with patch('networking.diverter._read_proc_file', side_effect=['1', '0']), \
+         patch('os.path.exists', return_value=True):
+        assert ElmoDivert.is_ip_forwarding_enabled('wlp2s0') is False
+
+    # Global disabled -> False
+    with patch('networking.diverter._read_proc_file', side_effect=['0', '1']), \
+         patch('os.path.exists', return_value=True):
+        assert ElmoDivert.is_ip_forwarding_enabled('wlp2s0') is False
+
+
+def test_enable_and_disable_ip_forwarding_linux():
+    writes = []
+
+    def fake_write(path_str, val):
+        writes.append((path_str, val))
+        return True
+
+    with patch('networking.diverter._write_proc_file', side_effect=fake_write), \
+         patch('os.path.exists', return_value=True), \
+         patch.object(ElmoDivert, 'is_ip_forwarding_enabled', return_value=True):
+        ElmoDivert.enable_ip_forwarding('wlp2s0')
+
+    assert ('/proc/sys/net/ipv4/ip_forward', '1') in writes
+    assert ('/proc/sys/net/ipv4/conf/wlp2s0/forwarding', '1') in writes
+    assert ('/proc/sys/net/ipv4/conf/wlp2s0/send_redirects', '0') in writes
+    assert ('/proc/sys/net/ipv4/conf/all/send_redirects', '0') in writes
+
+    # Disable
+    writes.clear()
+    with patch('networking.diverter._write_proc_file', side_effect=fake_write), \
+         patch('os.path.exists', return_value=True):
+        ElmoDivert.disable_ip_forwarding('wlp2s0')
+    assert ('/proc/sys/net/ipv4/ip_forward', '0') in writes
+    assert ('/proc/sys/net/ipv4/conf/wlp2s0/forwarding', '0') in writes
+
+    # sysctl fallback when /proc write fails
+    with patch('networking.diverter._write_proc_file', return_value=False), \
+         patch('os.path.exists', return_value=False), \
+         patch('subprocess.run') as mock_run, \
+         patch.object(ElmoDivert, 'is_ip_forwarding_enabled', return_value=False):
+        ElmoDivert.enable_ip_forwarding('wlp2s0')
+        assert any('net.ipv4.ip_forward=1' in str(c) for c in mock_run.call_args_list)
+
+
+def test_build_arp_packets():
+    d = _make_divert()
+    d._build_arp_packets()
+    assert d._to_victim[ARP].op == 2
+    assert d._to_victim[ARP].psrc == '192.168.1.1'
+    assert d._to_victim_broadcast[Ether].dst.upper() == 'FF:FF:FF:FF:FF:FF'
+    assert d._to_router[ARP].psrc == '192.168.1.20'
+
+
+def test_is_same_segment():
+    d = _make_divert()
+    reply = Ether(src='11:22:33:44:55:66') / ARP(op=2, hwsrc='11:22:33:44:55:66', psrc='192.168.1.20')
+    with patch('networking.diverter.srp', return_value=([(None, reply)], [])):
+        assert d.is_same_segment(timeout=0.1) is True
+
+    wrong_mac = Ether(src='de:ad:be:ef:00:00') / ARP(op=2, hwsrc='de:ad:be:ef:00:00', psrc='192.168.1.20')
+    with patch('networking.diverter.srp', return_value=([(None, wrong_mac)], [])):
+        assert d.is_same_segment(timeout=0.1) is False
+
+    with patch('networking.diverter.srp', side_effect=PermissionError('no raw')):
+        assert d.is_same_segment(timeout=0.1) is False
+
+
+def test_extract_sni():
+    d = _make_divert()
+    hello = _build_tls_client_hello('example.org')
+    assert d._extract_sni(hello) == 'example.org'
+    assert d._extract_sni(b'GET / HTTP/1.1\r\nHost: foo.com\r\n\r\n') is None
+    assert d._extract_sni(b'\x16\x03\x01\x00\x10short') is None
+    assert d._extract_sni(hello[:60]) is None
+
+
+def test_process_packet_dns_https_http():
+    captured = []
+    d = _make_divert(callback=lambda h, p: captured.append((h, p)))
+
+    # DNS query
+    dns_pkt = IP(src='192.168.1.20', dst='8.8.8.8') / UDP(dport=53) / DNS(rd=1, qd=DNSQR(qname='linux.org.'))
+    d._process_packet(dns_pkt)
+
+    # HTTPS SNI
+    tls_pkt = IP(src='192.168.1.20', dst='93.184.216.34') / TCP(dport=443) / Raw(load=_build_tls_client_hello('debian.org'))
+    d._process_packet(tls_pkt)
+
+    # HTTP Host
+    http_pkt = IP(src='192.168.1.20', dst='93.184.216.34') / TCP(dport=80) / Raw(
+        load=b'GET /index.html HTTP/1.1\r\nHost: parrotsec.org\r\n\r\n'
+    )
+    d._process_packet(http_pkt)
+
+    assert captured == [
+        ('linux.org', 'DNS'),
+        ('debian.org', 'HTTPS'),
+        ('parrotsec.org', 'HTTP'),
+    ]
+
+
+def test_start_and_stop_restores_arp_and_signals_callback():
+    events = []
+    d = _make_divert(callback=lambda h, p: events.append((h, p)))
+    restore_packets = []
+
+    def fake_sendp(pkt, iface=None, verbose=0):
+        restore_packets.append(pkt)
+
+    def fake_sniff(**kwargs):
+        time.sleep(0.05)
+
+    with patch.object(ElmoDivert, 'is_ip_forwarding_enabled', return_value=True), \
+         patch('networking.diverter.sendp', side_effect=fake_sendp), \
+         patch('networking.diverter.sniff', side_effect=fake_sniff):
+        d.start()
+        assert d.is_running() is True
+        time.sleep(0.1)
+        t = d.stop()
+        t.join(timeout=3)
+
+    assert d.is_running() is False
+    assert (None, None) in events
+    # Verify restoration packets (real router MAC -> victim, real victim MAC -> router)
+    assert any(p[ARP].hwsrc.upper() == d.router_mac and p[ARP].psrc == d.gateway_ip for p in restore_packets)
+    assert any(p[ARP].hwsrc.upper() == d.victim_mac and p[ARP].psrc == d.victim_ip for p in restore_packets)
