@@ -613,10 +613,15 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         window.activateWindow()
         window.raise_()
 
-    def fillTableCell(self, row, column, text, colors=[], tooltip=None):
+    def fillTableCell(self, row, column, text, colors=[], tooltip=None, italic=False):
         ql = QTableWidgetItem()
         ql.setText(text)
         ql.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+        if italic:
+            font = ql.font()
+            font.setItalic(True)
+            ql.setFont(font)
 
         if tooltip:
             ql.setToolTip(tooltip)
@@ -656,8 +661,13 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
             colors = []
 
         tooltip = self._device_tooltip(device)
+        has_nickname = getattr(device, 'name', '-') not in ('', '-', None)
+        nick_col = len(TABLE_HEADER_LABELS) - 1
         for column, prop in enumerate(self._row_values(device)):
-            self.fillTableCell(row, column, prop, colors, tooltip=tooltip)
+            self.fillTableCell(
+                row, column, prop, colors, tooltip=tooltip,
+                italic=(column == nick_col and has_nickname),
+            )
 
     def showDevices(self):
         """

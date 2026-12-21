@@ -73,7 +73,9 @@ def test_show_devices_colors_and_clamped_counts(qapp, isolate_settings):
     assert win.tableScan.item(0, 4).text() == 'fritz.box'
     assert win.tableScan.item(1, 4).text() == 'parrot'
     assert win.tableScan.item(2, 4).text() == 'my-desktop'
+    assert win.tableScan.item(2, 4).font().italic() is False
     assert win.tableScan.item(3, 4).text() == 'TV'  # Nickname overrides hostname livingroom-tv
+    assert win.tableScan.item(3, 4).font().italic() is True
     assert win.tableScan.item(0, 0).toolTip() == 'Type: Router · Protected gateway device'
     assert win.tableScan.item(1, 0).toolTip() == 'Type: Me · Your own device (protected)'
     assert win.tableScan.item(2, 0).toolTip() == 'Type: User · Killed (internet access blocked)'
@@ -198,6 +200,7 @@ def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings)
     assert Nicknames().get_name(devices[2].mac) == 'GamingPC'
     assert devices[2].name == 'GamingPC'
     assert win.tableScan.item(2, 4).text() == 'GamingPC'
+    assert win.tableScan.item(2, 4).font().italic() is True
     assert dev_win.isVisible() is True
     assert 'GamingPC' in dev_win.windowTitle()
 
@@ -206,6 +209,7 @@ def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings)
     assert Nicknames().get_name(devices[2].mac) == '-'
     assert devices[2].name == '-'
     assert win.tableScan.item(2, 4).text() == 'my-desktop'
+    assert win.tableScan.item(2, 4).font().italic() is False
     assert dev_win.isVisible() is True
     dev_win.hide()
 
