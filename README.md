@@ -113,7 +113,7 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
   - Displays device hostnames in a unified **`Hostname / Nickname`** column (resolved via reverse DNS, local hostname, DHCP sniffer, `avahi-resolve`, and NetBIOS NBSTAT) with automatic local DNS suffix hiding (e.g. `IPhone.fritz.box` → `IPhone`, while keeping `fritz.box` intact); setting a custom nickname overrides the hostname and persists across sessions.
   - Dual-stack ARP (IPv4) + NDP (`ICMPv6ND_NA`) spoofing and restoration on exit/stop.
   - Automatic dual-stack forwarding (including temporary `iptables`/`ip6tables` `FORWARD` rules on Linux so UFW does not drop sniffed traffic, and `accept_ra=2` for IPv6).
-- **Per-device Bandwidth Throttling**: Set Download & Upload limits (KB/s) directly inside the Device window (Linux kernel `tc` HTB + Windows userspace token-bucket forwarder). Throttled devices blink **orange** in the main list.
+- **Per-device Bandwidth Throttling**: Set Download & Upload limits (KB/s) directly inside the Device window (Linux kernel `tc` HTB + Windows userspace token-bucket forwarder). Throttled devices are highlighted in **orange** in the main list.
 - Live background device discovery (passively adds newly appearing devices via ARP, NDP, and DHCP without waiting for a manual scan).
 - Enhanced **URL / Traffic Watcher**:
   - MAC-based capture capturing both IPv4 and rotating IPv6 privacy addresses.
@@ -203,7 +203,7 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
 | :--- | :--- |
 | 🟢 **Green** | **Your own device (`Me`)** (protected admin device) |
 | 🟡 **Yellow** | **Watched** (URL / traffic watcher is actively capturing this device) |
-| 🟠 **Flashing Orange** | **Bandwidth-limited** (Download and/or Upload speed is actively throttled) |
+| 🟠 **Orange** | **Bandwidth-limited** (Download and/or Upload speed is actively throttled) |
 | 🔴 **Red** | **Killed** (blocked from internet access via ARP/NDP spoofing) |
 | 🟣 **Purple** | **Router / Gateway** (protected admin device) |
 | ⚪ **Default (no highlight)** | **Normal active device** (connected, not blocked, watched, or throttled) |

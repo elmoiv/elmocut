@@ -474,7 +474,7 @@ def test_update_version_comparison(qapp, isolate_settings):
     win.tray_icon.hide()
 
 
-def test_device_window_throttle_and_orange_blink(qapp, isolate_settings):
+def test_device_window_throttle_and_orange_highlight(qapp, isolate_settings):
     win, _ = _make_gui(qapp)
     devices = _sample_devices()
     win.scanner.devices = devices
@@ -524,17 +524,14 @@ def test_device_window_throttle_and_orange_blink(qapp, isolate_settings):
     assert mock_cls.call_args.kwargs['upload_kbps'] == 125
     assert devices[2].mac in win.throttled_devices
     fake_limiter.start.assert_called_once()
-    assert win._blink_timer.isActive() is True
     assert dev_win.btnStopThrottle.isEnabled() is True
     assert dev_win.btnStartThrottle.text() == 'Update'
     assert '2 Mbit/s' in dev_win.lblThrottleStatus.text()
     assert '1 Mbit/s' in dev_win.lblThrottleStatus.text()
 
-    # Blink toggles row color between dark orange and bright orange
-    c1 = win.tableScan.item(2, 0).background().color().name()
-    win._toggle_throttle_blink()
-    c2 = win.tableScan.item(2, 0).background().color().name()
-    assert {c1, c2} == {'#b35900', '#ff8c00'}
+    # Row is highlighted in static orange with clear tooltip
+    assert win.tableScan.item(2, 0).background().color().name() == '#ff8c00'
+    assert win.tableScan.item(2, 0).toolTip() == 'Type: User · Bandwidth-limited (orange)'
 
     # Kill/Unkill buttons disabled while throttled
     win.tableScan.selectRow(2)
@@ -560,11 +557,10 @@ def test_device_window_throttle_and_orange_blink(qapp, isolate_settings):
     assert fake_limiter.update_limits.call_args[0] == (250, 0)
     assert '250 KB/s' in dev_win.lblThrottleStatus.text()
 
-    # Stopping throttling cleans up and stops blink timer
+    # Stopping throttling cleans up
     dev_win.stop_throttling()
     fake_limiter.stop.assert_called_once()
     assert devices[2].mac not in win.throttled_devices
-    assert win._blink_timer.isActive() is False
     assert dev_win.btnStopThrottle.isEnabled() is False
     assert dev_win.btnStartThrottle.text() == 'Limit'
     win.tray_icon.hide()

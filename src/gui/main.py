@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (
     QSystemTrayIcon,
 )
 from PyQt6.QtGui import QPixmap, QIcon, QAction, QFont, QKeySequence, QShortcut
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 
 from ui.ui_main import Ui_MainWindow
 
@@ -105,10 +105,6 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.watched_devices: dict[str, ElmoDivert] = {}
         self.throttled_devices: dict[str, BandwidthLimiter] = {}
         self._auto_live_discovery = False
-        self._blink_state = False
-        self._blink_timer = QTimer(self)
-        self._blink_timer.setInterval(600)
-        self._blink_timer.timeout.connect(self._toggle_throttle_blink)
         self.scanner = Scanner(self)
         self.killer = Killer()
 
@@ -385,44 +381,12 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
             if t is not None:
                 threads.append(t)
         self.throttled_devices.clear()
-        self.update_throttle_blink_timer()
         if wait:
             for t in threads:
                 try:
                     t.join(timeout=2)
                 except Exception:
                     pass
-
-    def update_throttle_blink_timer(self):
-        """Start or stop the orange blink timer based on active throttled devices."""
-        if self.throttled_devices:
-            if not self._blink_timer.isActive():
-                self._blink_timer.start()
-        else:
-            if self._blink_timer.isActive():
-                self._blink_timer.stop()
-            self._blink_state = False
-
-    def _throttle_row_colors(self):
-        if self._blink_state:
-            return ['#ff8c00', '#000000']
-        return ['#b35900', '#ffffff']
-
-    def _toggle_throttle_blink(self):
-        """Alternate row colors between bright and dark orange for throttled devices."""
-        if not self.throttled_devices:
-            self.update_throttle_blink_timer()
-            return
-        self._blink_state = not self._blink_state
-        colors = self._throttle_row_colors()
-        col_count = self.tableScan.columnCount()
-        for row, device in enumerate(self.scanner.devices):
-            if device.mac in self.throttled_devices:
-                for col in range(col_count):
-                    item = self.tableScan.item(row, col)
-                    if item is not None:
-                        colored_item(item, *colors)
-        self.tableScan.viewport().update()
 
     def request_enable_ip_forwarding(self):
         """
@@ -631,7 +595,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
                 return f'Type: {device.type} · Protected gateway device'
             return f'Type: {device.type} · Your own device (protected)'
         if device.mac in self.throttled_devices:
-            return f'Type: {device.type} · Bandwidth-limited (flashing orange)'
+            return f'Type: {device.type} · Bandwidth-limited (orange)'
         if device.mac in self.watched_devices:
             return f'Type: {device.type} · Watched (URL/traffic watcher active)'
         if device.mac in self.killer.killed:
@@ -645,7 +609,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
             else:
                 colors = ['#00ff00', '#000000']
         elif device.mac in self.throttled_devices:
-            colors = self._throttle_row_colors()
+            colors = ['#ff8c00', '#000000']
         elif device.mac in self.watched_devices:
             colors = ['#ffff00', '#000000']
         elif device.mac in self.killer.killed:

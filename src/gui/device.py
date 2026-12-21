@@ -429,7 +429,6 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         if existing is not None:
             existing.update_limits(dl, ul)
             self.lblThrottleStatus.setText(status_text)
-            self.elmocut.update_throttle_blink_timer()
             self.elmocut.showDevices()
             self.elmocut.log(f'Updated limit for {self.device.ip}: ↓{dl_disp} ↑{ul_disp}', 'orange')
             return
@@ -473,7 +472,6 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         self.btnStopThrottle.setEnabled(True)
         self.btnStartThrottle.setText("Update")
         self.lblThrottleStatus.setText(status_text)
-        self.elmocut.update_throttle_blink_timer()
         self.elmocut.showDevices()
         self.elmocut.log(f'Limiting {self.device.ip}: ↓{dl_disp} ↑{ul_disp}', 'orange')
 
@@ -484,7 +482,6 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
             limiter.stop()
             self.btnStartThrottle.setText("Limit")
             self.lblThrottleStatus.setText("Not limited")
-            self.elmocut.update_throttle_blink_timer()
             self.elmocut.showDevices()
             self.elmocut.log(f'Removed limit for {self.device.ip}', 'lime')
 
