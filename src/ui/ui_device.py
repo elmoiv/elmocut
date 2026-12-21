@@ -12,8 +12,8 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 class Ui_MainWindow(object):
     def setupUi(self, MainWindow):
         MainWindow.setObjectName("MainWindow")
-        MainWindow.resize(802, 376)
-        MainWindow.setMinimumSize(QtCore.QSize(300, 300))
+        MainWindow.resize(1150, 520)
+        MainWindow.setMinimumSize(QtCore.QSize(900, 420))
         MainWindow.setMaximumSize(QtCore.QSize(16777215, 16777215))
         MainWindow.setToolTip("")
         MainWindow.setAnimated(True)
