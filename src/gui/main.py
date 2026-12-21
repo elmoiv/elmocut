@@ -1,4 +1,5 @@
 import ipaddress
+import re
 
 from PyQt6.QtWidgets import (
     QApplication,
@@ -47,6 +48,29 @@ def _monospace_font(size):
     font = QFont('Consolas', size)
     font.setStyleHint(QFont.StyleHint.Monospace)
     return font
+
+
+def _parse_version(version_str):
+    """Parse a version string like 'v1.2.3' into a numeric tuple, or None if invalid."""
+    if not version_str:
+        return None
+    cleaned = str(version_str).strip().lstrip('vV')
+    match = re.match(r'^(\d+(?:\.\d+)*)', cleaned)
+    if not match:
+        return None
+    return tuple(int(part) for part in match.group(1).split('.'))
+
+
+def _is_newer_version(remote_version, current_version):
+    """Return True only if remote_version is strictly greater than current_version."""
+    remote = _parse_version(remote_version)
+    current = _parse_version(current_version)
+    if remote is None or current is None:
+        return False
+    max_len = max(len(remote), len(current))
+    remote_norm = remote + (0,) * (max_len - len(remote))
+    current_norm = current + (0,) * (max_len - len(current))
+    return remote_norm > current_norm
 
 
 def force_close():
@@ -804,7 +828,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         elif new_version == 'None':
             return
 
-        elif new_version != VERSION:
+        elif _is_newer_version(new_version, VERSION):
             if MsgType.INFO(
                 self,
                 'elmoCut Update Available',
@@ -814,7 +838,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
             ) == Buttons.YES:
                 goto(update_url)
 
-        elif new_version == VERSION and self.update_thread.prompt_if_latest:
+        elif self.update_thread.prompt_if_latest:
             MsgType.INFO(
                 self.settings_window,
                 'Check for update',

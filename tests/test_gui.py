@@ -418,3 +418,45 @@ def test_live_device_discovered_slot_inserts_and_updates(qapp, isolate_settings)
     assert len(win.scanner.devices) == 3
     assert win.tableScan.item(2, 5).text() == 'esp-sensor.lan'
     win.tray_icon.hide()
+
+
+def test_update_version_comparison(qapp, isolate_settings):
+    from gui.main import _is_newer_version, _parse_version
+
+    assert _parse_version('v1.2.3') == (1, 2, 3)
+    assert _parse_version('1.10.0-beta') == (1, 10, 0)
+    assert _parse_version('None') is None
+
+    assert _is_newer_version('1.2.1', '1.2.0') is True
+    assert _is_newer_version('v1.10.0', '1.2.0') is True
+    assert _is_newer_version('1.2.0', '1.2.0') is False
+    assert _is_newer_version('1.2', '1.2.0') is False
+    assert _is_newer_version('1.1.1', '1.2.0') is False
+    assert _is_newer_version('v1.1.1', '1.2.0') is False
+    assert _is_newer_version('invalid', '1.2.0') is False
+
+    win, _ = _make_gui(qapp)
+    win.update_thread.check_failed = False
+
+    # Older remote version must NOT prompt to download
+    win.update_thread.github_version = '1.1.1'
+    win.update_thread.prompt_if_latest = False
+    with patch('gui.main.MsgType.INFO') as mock_info:
+        win.UpdateThread_Reciever()
+    mock_info.assert_not_called()
+
+    # Older remote version with manual check shows "latest version installed"
+    win.update_thread.prompt_if_latest = True
+    with patch('gui.main.MsgType.INFO') as mock_info:
+        win.UpdateThread_Reciever()
+    mock_info.assert_called_once()
+    assert 'latest version' in mock_info.call_args[0][2].lower()
+
+    # Newer remote version prompts to download
+    win.update_thread.github_version = 'v1.3.0'
+    win.update_thread.prompt_if_latest = False
+    with patch('gui.main.MsgType.INFO', return_value=Buttons.NO) as mock_info:
+        win.UpdateThread_Reciever()
+    mock_info.assert_called_once()
+    assert 'new version' in mock_info.call_args[0][2].lower()
+    win.tray_icon.hide()
