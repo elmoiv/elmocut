@@ -201,12 +201,12 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
 
 | Row Color | Meaning |
 | :--- | :--- |
-| **Purple** (`#9b59b6`) | **Router / Gateway** (protected admin device) |
-| **Green** (`#00ff00`) | **Your own device (`Me`)** (protected admin device) |
-| **Flashing Orange** (`#ff8c00` ↔ `#b35900`) | **Bandwidth-limited** (Download and/or Upload speed is actively throttled) |
-| **Yellow** (`#ffff00`) | **Watched** (URL / traffic watcher is actively capturing this device) |
-| **Red** (`#ff0000`) | **Killed** (blocked from internet access via ARP/NDP spoofing) |
-| **Default (no highlight)** | **Normal active device** (connected, not blocked, watched, or throttled) |
+| 🟢 **Green** | **Your own device (`Me`)** (protected admin device) |
+| 🟡 **Yellow** | **Watched** (URL / traffic watcher is actively capturing this device) |
+| 🟠 **Flashing Orange** | **Bandwidth-limited** (Download and/or Upload speed is actively throttled) |
+| 🔴 **Red** | **Killed** (blocked from internet access via ARP/NDP spoofing) |
+| 🟣 **Purple** | **Router / Gateway** (protected admin device) |
+| ⚪ **Default (no highlight)** | **Normal active device** (connected, not blocked, watched, or throttled) |
  
 ## Run From Source
 
