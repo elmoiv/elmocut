@@ -63,21 +63,24 @@ def test_show_devices_colors_and_clamped_counts(qapp, isolate_settings):
     win.showDevices()
 
     assert win.tableScan.rowCount() == 4
-    assert win.tableScan.columnCount() == 6
-    assert 6 * win.tableScan.horizontalHeader().minimumSectionSize() <= win.minimumWidth()
+    assert win.tableScan.columnCount() == 5
+    assert 5 * win.tableScan.horizontalHeader().minimumSectionSize() <= win.minimumWidth()
     assert win.lblright.text() == '2 devices (1 killed)'
     assert win.tableScan.item(0, 1).text() == '2a02::1'
     assert win.tableScan.item(1, 1).text() == '2a02::5'
     assert win.tableScan.item(2, 1).text() == '2a02::10'
     assert win.tableScan.item(3, 1).text() == 'fe80::11'
-    assert win.tableScan.item(0, 5).text() == 'fritz.box'
-    assert win.tableScan.item(1, 5).text() == 'parrot'
-    assert win.tableScan.item(2, 5).text() == 'my-desktop'
-    assert win.tableScan.item(3, 5).text() == 'TV'  # Nickname overrides hostname livingroom-tv
+    assert win.tableScan.item(0, 4).text() == 'fritz.box'
+    assert win.tableScan.item(1, 4).text() == 'parrot'
+    assert win.tableScan.item(2, 4).text() == 'my-desktop'
+    assert win.tableScan.item(3, 4).text() == 'TV'  # Nickname overrides hostname livingroom-tv
+    assert win.tableScan.item(0, 0).toolTip() == 'Type: Router'
+    assert win.tableScan.item(1, 0).toolTip() == 'Type: Me'
+    assert win.tableScan.item(2, 0).toolTip() == 'Type: User'
     # Turning off hide_dns_suffix restores full hostname
     win.hide_dns_suffix = False
     win.showDevices()
-    assert win.tableScan.item(2, 5).text() == 'my-desktop.lan'
+    assert win.tableScan.item(2, 4).text() == 'my-desktop.lan'
     win.hide_dns_suffix = True
     win.showDevices()
     assert win.tableScan.item(0, 0).background().color() == QColor('#9b59b6')
@@ -124,8 +127,8 @@ def test_device_clicked_and_cell_clicked_clipboard(qapp, isolate_settings):
     win.cellClicked(2, 1)
     assert QApplication.clipboard().text() == '2a02::10'
 
-    # Clicking hostname column (index 5) copies formatted hostname
-    win.cellClicked(2, 5)
+    # Clicking Hostname / Nickname column (index 4) copies formatted hostname
+    win.cellClicked(2, 4)
     assert QApplication.clipboard().text() == 'my-desktop'
     win.tray_icon.hide()
 
@@ -180,13 +183,13 @@ def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings)
     dev_win.changeName()
     assert Nicknames().get_name(devices[2].mac) == 'GamingPC'
     assert devices[2].name == 'GamingPC'
-    assert win.tableScan.item(2, 5).text() == 'GamingPC'
+    assert win.tableScan.item(2, 4).text() == 'GamingPC'
 
     # Reset nickname -> reverts Hostname / Nickname column back to formatted hostname
     dev_win.resetName()
     assert Nicknames().get_name(devices[2].mac) == '-'
     assert devices[2].name == '-'
-    assert win.tableScan.item(2, 5).text() == 'my-desktop'
+    assert win.tableScan.item(2, 4).text() == 'my-desktop'
 
     # Emit URL callback from a background worker thread (must safely update table on GUI thread)
     dev_win.btnStartWatch.setEnabled(False)
@@ -424,7 +427,7 @@ def test_live_device_discovered_slot_inserts_and_updates(qapp, isolate_settings)
     win.on_live_device_discovered(new_dev, False)
     qapp.processEvents()
     assert len(win.scanner.devices) == 3
-    assert win.tableScan.item(2, 5).text() == 'esp-sensor'
+    assert win.tableScan.item(2, 4).text() == 'esp-sensor'
     win.tray_icon.hide()
 
 

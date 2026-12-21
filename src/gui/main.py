@@ -160,7 +160,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
         # Live device search bar placed cleanly above the scan table
         self.txtSearch = QLineEdit(parent=self.centralwidget)
-        self.txtSearch.setPlaceholderText("Filter devices (IPv4, IPv6, MAC, Vendor, Type, Hostname / Nickname)...")
+        self.txtSearch.setPlaceholderText("Filter devices (IPv4, IPv6, MAC, Vendor, Hostname / Nickname)...")
         self.txtSearch.setClearButtonEnabled(True)
         self.txtSearch.textChanged.connect(self.filterDevices)
 
@@ -546,7 +546,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         return format_hostname(hostname, hide_suffix=self.hide_dns_suffix, extra_suffixes=suffixes)
 
     def _row_values(self, device):
-        """Return the 6 display cell values for a device (Nickname overrides Hostname)."""
+        """Return the 5 display cell values for a device (Nickname overrides Hostname)."""
         nickname = getattr(device, 'name', '-')
         if nickname not in ('', '-', None):
             host_or_nick = str(nickname)
@@ -557,7 +557,6 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
             str(getattr(device, 'ipv6', '-')),
             str(device.mac),
             str(device.vendor),
-            str(device.type),
             host_or_nick,
         ]
 
@@ -610,10 +609,13 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         window.activateWindow()
         window.raise_()
 
-    def fillTableCell(self, row, column, text, colors=[]):
+    def fillTableCell(self, row, column, text, colors=[], tooltip=None):
         ql = QTableWidgetItem()
         ql.setText(text)
         ql.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        if tooltip:
+            ql.setToolTip(tooltip)
 
         if colors:
             colored_item(ql, *colors)
@@ -635,8 +637,9 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         else:
             colors = []
 
+        tooltip = f'Type: {device.type}'
         for column, prop in enumerate(self._row_values(device)):
-            self.fillTableCell(row, column, prop, colors)
+            self.fillTableCell(row, column, prop, colors, tooltip=tooltip)
 
     def showDevices(self):
         """

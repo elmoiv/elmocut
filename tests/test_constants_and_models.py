@@ -99,7 +99,7 @@ def test_settings_keys_and_vals_aligned():
     assert 'nicknames' in constants.SETTINGS_KEYS
     assert 'ip_forwarding' in constants.SETTINGS_KEYS
     assert constants.TABLE_HEADER_LABELS == [
-        'IP Address', 'IPv6 Address', 'MAC Address', 'Vendor', 'Type', 'Hostname / Nickname'
+        'IP Address', 'IPv6 Address', 'MAC Address', 'Vendor', 'Hostname / Nickname'
     ]
     defaults = dict(zip(constants.SETTINGS_KEYS, constants.SETTINGS_VALS))
     assert defaults['count'] == 254
