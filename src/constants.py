@@ -81,7 +81,7 @@ SETTINGS_KEYS = [
     'hide_dns_suffix',
 ]
 
-SETTINGS_VALS = [True, 255, False, True, False, [], True, 32, '', {}, False, True]
+SETTINGS_VALS = [True, 254, False, True, False, [], True, 32, '', {}, False, True]
 
 # Terminal commands
 if IS_WINDOWS:

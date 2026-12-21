@@ -54,7 +54,7 @@ class Scanner:
     def __init__(self, _parent):
         self.parent = _parent
         self.iface = get_default_iface()
-        self.device_count = 255
+        self.device_count = 0  # 0 = scan entire detected subnet
         self.max_threads = 32
         self.__ping_done = 0
         self.__ping_lock = threading.Lock()
@@ -82,19 +82,43 @@ class Scanner:
         self.qt_max_progress_signal = None
         self.qt_log_signal = print
 
+    def get_max_host_count(self):
+        """Return total scannable host count for the currently detected subnet(s)."""
+        if self.scan_networks:
+            total = 0
+            for net in self.scan_networks:
+                # num_addresses - 2 for network/broadcast (or full size for /31, /32)
+                usable = max(0, net.num_addresses - 2) if net.num_addresses > 2 else net.num_addresses
+                total += usable
+            if self.my_ip and any(
+                _is_valid_ipv4(self.my_ip) and ipaddress.IPv4Address(self.my_ip) in net
+                for net in self.scan_networks
+            ):
+                total = max(1, total - 1)
+            return max(1, total)
+        return 254
+
     def generate_ips(self):
         if self.scan_networks:
-            self.ips = [
+            all_ips = [
                 str(ip)
                 for net in self.scan_networks
                 for ip in net.hosts()
                 if str(ip) != self.my_ip
             ]
+            limit = getattr(self, 'device_count', 0) or 0
+            if 0 < limit < len(all_ips):
+                self.ips = all_ips[:limit]
+            else:
+                self.ips = all_ips
             return
         if not self.perfix:
             self.ips = []
             return
-        self.ips = [f'{self.perfix}.{i}' for i in range(1, max(2, self.device_count))]
+        count = self.device_count if (self.device_count and self.device_count > 0) else 254
+        # Cap fallback range at .254 (never .255 broadcast or .0 network)
+        end = min(254, max(1, count))
+        self.ips = [f'{self.perfix}.{i}' for i in range(1, end + 1)]
 
     def init(self):
         """

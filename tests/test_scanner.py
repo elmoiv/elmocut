@@ -46,7 +46,7 @@ def test_generate_ips_from_cidr_and_fallback():
     s_fb, _ = _make_scanner(cidr=None)
     s_fb.device_count = 10
     s_fb.generate_ips()
-    assert s_fb.ips == [f'192.168.1.{i}' for i in range(1, 10)]
+    assert s_fb.ips == [f'192.168.1.{i}' for i in range(1, 11)]
 
     s_fb.perfix = None
     s_fb.generate_ips()

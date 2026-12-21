@@ -102,5 +102,5 @@ def test_settings_keys_and_vals_aligned():
         'IP Address', 'IPv6 Address', 'MAC Address', 'Vendor', 'Type', 'Hostname / Nickname'
     ]
     defaults = dict(zip(constants.SETTINGS_KEYS, constants.SETTINGS_VALS))
-    assert defaults['count'] == 255
+    assert defaults['count'] == 254
     assert defaults['threads'] == 32

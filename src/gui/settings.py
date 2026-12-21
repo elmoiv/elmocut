@@ -254,6 +254,35 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.currentSettings()
         self.Apply()
 
+    def _sync_count_limits(self, saved_count):
+        """Adapt spinCount / sliderCount range and default to the active subnet size."""
+        scanner = self.elmocut.scanner
+        max_hosts = max(1, scanner.get_max_host_count())
+
+        # Reflect the detected network in the groupBox title
+        if getattr(scanner, 'network', None) is not None:
+            self.groupBox_2.setTitle(f'Performance ({scanner.network} · max {max_hosts})')
+        else:
+            self.groupBox_2.setTitle(f'Performance (max {max_hosts})')
+
+        for widget in (self.spinCount, self.sliderCount):
+            widget.blockSignals(True)
+            widget.setMinimum(1)
+            widget.setMaximum(max_hosts)
+            widget.blockSignals(False)
+
+        # Default to the full subnet size when unset (0) or matching the old 254/255 default on larger nets
+        if saved_count <= 0 or saved_count >= max_hosts or (saved_count in (254, 255) and max_hosts > 255):
+            effective = max_hosts
+            device_limit = 0  # 0 = full network
+        else:
+            effective = saved_count
+            device_limit = saved_count
+
+        self.spinCount.setValue(effective)
+        self.sliderCount.setValue(effective)
+        return device_limit
+
     def updateElmocutSettings(self):
         s = import_settings()
         self.currentSettings()
@@ -263,7 +292,12 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.elmocut.autoupdate = s['autoupdate']
         self.elmocut.ip_forwarding_enabled = s['ip_forwarding']
         self.elmocut.hide_dns_suffix = s.get('hide_dns_suffix', True)
-        self.elmocut.scanner.device_count = s['count']
+        max_hosts = max(1, self.elmocut.scanner.get_max_host_count())
+        cnt = s['count']
+        if cnt <= 0 or cnt >= max_hosts or (cnt in (254, 255) and max_hosts > 255):
+            self.elmocut.scanner.device_count = 0
+        else:
+            self.elmocut.scanner.device_count = cnt
         self.elmocut.scanner.max_threads = s['threads']
 
         resolved_iface = get_iface_by_name(s['iface'])
@@ -285,9 +319,8 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.chkRemember.setChecked(s['remember'])
         self.chkAutoupdate.setChecked(s['autoupdate'])
         self.chkHideDnsSuffix.setChecked(s.get('hide_dns_suffix', True))
-        self.spinCount.setValue(s['count'])
+        self._sync_count_limits(s['count'])
         self.spinThreads.setValue(s['threads'])
-        self.sliderCount.setValue(s['count'])
         self.sliderThreads.setValue(s['threads'])
 
         if not s['iface']:
