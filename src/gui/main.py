@@ -474,11 +474,27 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
     def resizeEvent(self, event=True):
         """
-        Auto resize table widget columns dynamically
+        Auto resize visible table widget columns dynamically
         """
         label_count = len(TABLE_HEADER_LABELS)
-        for i in range(label_count):
-            self.tableScan.setColumnWidth(i, self.tableScan.width() // label_count)
+        visible_cols = [i for i in range(label_count) if not self.tableScan.isColumnHidden(i)]
+        if not visible_cols:
+            return
+        col_width = self.tableScan.width() // len(visible_cols)
+        for i in visible_cols:
+            self.tableScan.setColumnWidth(i, col_width)
+
+    def _update_nickname_column_visibility(self):
+        """Hide the Nickname column unless at least one device has a nickname set."""
+        nick_col = TABLE_HEADER_LABELS.index('Nickname')
+        has_nickname = any(
+            getattr(d, 'name', '-') not in ('', '-', None)
+            for d in self.scanner.devices
+        )
+        was_hidden = self.tableScan.isColumnHidden(nick_col)
+        self.tableScan.setColumnHidden(nick_col, not has_nickname)
+        if was_hidden != (not has_nickname):
+            self.resizeEvent()
 
     def closeEvent(self, event):
         """
@@ -622,6 +638,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         for row, device in enumerate(self.scanner.devices):
             print(f'>> {device}')
             self.fillTableRow(row, device)
+
+        self._update_nickname_column_visibility()
 
         device_count = max(0, len(self.scanner.devices) - 2)
         status = f'{device_count} devices ({len(self.killer.killed)} killed)'
