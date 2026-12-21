@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (
     QSystemTrayIcon,
 )
 from PyQt6.QtGui import QPixmap, QIcon, QAction, QFont, QKeySequence, QShortcut
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 
 from ui.ui_main import Ui_MainWindow
 
@@ -22,6 +22,7 @@ from gui.device import DeviceWindow
 from networking.scanner import Scanner
 from networking.killer import Killer
 from networking.diverter import ElmoDivert
+from networking.limiter import BandwidthLimiter
 
 from tools.qtools import (
     colored_item,
@@ -101,6 +102,12 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
         # Main Props
         self.watched_devices: dict[str, ElmoDivert] = {}
+        self.throttled_devices: dict[str, BandwidthLimiter] = {}
+        self._auto_live_discovery = False
+        self._blink_state = False
+        self._blink_timer = QTimer(self)
+        self._blink_timer.setInterval(600)
+        self._blink_timer.timeout.connect(self._toggle_throttle_blink)
         self.scanner = Scanner(self)
         self.killer = Killer()
 
@@ -337,6 +344,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
     def quit_all(self):
         self.stop_live_discovery()
+        self.stop_all_throttling(wait=True)
         self.stop_all_watching(wait=True)
         self.killer.unkill_all(restore=True)
         self.settings_window.close()
@@ -364,6 +372,55 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
                 except Exception:
                     pass
 
+    def stop_all_throttling(self, wait=False):
+        """
+        Stop every active bandwidth-limiting session.
+        """
+        threads = []
+        for _mac, limiter in list(self.throttled_devices.items()):
+            t = limiter.stop()
+            if t is not None:
+                threads.append(t)
+        self.throttled_devices.clear()
+        self.update_throttle_blink_timer()
+        if wait:
+            for t in threads:
+                try:
+                    t.join(timeout=2)
+                except Exception:
+                    pass
+
+    def update_throttle_blink_timer(self):
+        """Start or stop the orange blink timer based on active throttled devices."""
+        if self.throttled_devices:
+            if not self._blink_timer.isActive():
+                self._blink_timer.start()
+        else:
+            if self._blink_timer.isActive():
+                self._blink_timer.stop()
+            self._blink_state = False
+
+    def _throttle_row_colors(self):
+        if self._blink_state:
+            return ['#ff8c00', '#000000']
+        return ['#b35900', '#ffffff']
+
+    def _toggle_throttle_blink(self):
+        """Alternate row colors between bright and dark orange for throttled devices."""
+        if not self.throttled_devices:
+            self.update_throttle_blink_timer()
+            return
+        self._blink_state = not self._blink_state
+        colors = self._throttle_row_colors()
+        col_count = self.tableScan.columnCount()
+        for row, device in enumerate(self.scanner.devices):
+            if device.mac in self.throttled_devices:
+                for col in range(col_count):
+                    item = self.tableScan.item(row, col)
+                    if item is not None:
+                        colored_item(item, *colors)
+        self.tableScan.viewport().update()
+
     def request_enable_ip_forwarding(self):
         """
         Prompt to enable IP forwarding when watching is attempted while it's off.
@@ -385,6 +442,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.ip_forwarding_enabled = True
         self.killer.unkill_all(restore=True)
         set_settings('killed', [])
+        if not IS_LINUX:
+            self.stop_all_throttling()
 
         return True
 
@@ -408,6 +467,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         set_settings('ip_forwarding', False)
         self.ip_forwarding_enabled = False
         self.stop_all_watching()
+        if IS_LINUX:
+            self.stop_all_throttling()
 
         return True
 
@@ -442,6 +503,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
         # Full shutdown
         self.stop_live_discovery()
+        self.stop_all_throttling(wait=True)
         self.stop_all_watching(wait=True)
         self.killer.unkill_all(restore=True)
         self.settings_window.close()
@@ -486,13 +548,14 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
     def deviceClicked(self):
         """
-        Disable kill, unkill buttons when admins or watched devices are selected
+        Disable kill, unkill buttons when admins, watched, or throttled devices are selected
         """
         device = self.current_index()
         is_admin = device.admin
         is_watched = device.mac in self.watched_devices
-        self.btnKill.setEnabled(not (is_admin or is_watched))
-        self.btnUnkill.setEnabled(not (is_admin or is_watched))
+        is_throttled = device.mac in self.throttled_devices
+        self.btnKill.setEnabled(not (is_admin or is_watched or is_throttled))
+        self.btnUnkill.setEnabled(not (is_admin or is_watched or is_throttled))
 
     def deviceDoubleClicked(self):
         """
@@ -533,6 +596,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
                 colors = ['#9b59b6', '#ffffff']
             else:
                 colors = ['#00ff00', '#000000']
+        elif device.mac in self.throttled_devices:
+            colors = self._throttle_row_colors()
         elif device.mac in self.watched_devices:
             colors = ['#ffff00', '#000000']
         elif device.mac in self.killer.killed:
@@ -647,15 +712,15 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         # First device in list is the router
         self.killer.router = self.scanner.router
 
-        watched_macs = set(self.watched_devices.keys())
+        excluded_macs = set(self.watched_devices.keys()) | set(self.throttled_devices.keys())
 
         # Re-kill paused and update to current devices
-        self.killer.rekill_stored(self.scanner.devices, exclude_macs=watched_macs)
+        self.killer.rekill_stored(self.scanner.devices, exclude_macs=excluded_macs)
 
         # Re-kill saved devices after exit
         saved_killed = get_settings('killed') if self.remember else []
         for rem_device in self.scanner.devices:
-            if rem_device.mac in saved_killed and rem_device.mac not in watched_macs:
+            if rem_device.mac in saved_killed and rem_device.mac not in excluded_macs:
                 self.killer.kill(rem_device)
 
         # Clear old database
@@ -684,6 +749,14 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
                 self,
                 'Cannot Kill Device!',
                 'This device is currently being watched.\nStop watching it first to kill it.'
+            )
+            return
+
+        if device.mac in self.throttled_devices:
+            MsgType.WARN(
+                self,
+                'Cannot Kill Device!',
+                'This device is currently bandwidth-limited.\nStop limiting it first to kill it.'
             )
             return
 
@@ -737,7 +810,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
                 return
             self.showDevices()
 
-        self.killer.kill_all(self.scanner.devices, exclude_macs=set(self.watched_devices.keys()))
+        excluded_macs = set(self.watched_devices.keys()) | set(self.throttled_devices.keys())
+        self.killer.kill_all(self.scanner.devices, exclude_macs=excluded_macs)
         set_settings('killed', list(self.killer.killed) * self.remember)
         self.log('Killed All devices', 'fuchsia')
 
@@ -776,6 +850,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
             return
 
         self.centralwidget.setEnabled(False)
+        # Pause passive live discovery during active scans to avoid duplicate/flickering rows
+        self.stop_live_discovery()
 
         # Save copy of killed devices
         self.killer.store()
@@ -801,6 +877,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.centralwidget.setEnabled(True)
         self.pgbar.setVisible(False)
         self.processDevices()
+        if self._auto_live_discovery:
+            self.start_live_discovery()
 
     def UpdateThread_Starter(self):
         """

@@ -98,7 +98,7 @@ def main(argv=None):
         gui.killer.iface = gui.scanner.iface
         gui.sync_ip_forwarding_state()
         gui.scanner.flush_arp()
-        gui.start_live_discovery()
+        gui._auto_live_discovery = True
         gui.scanEasy()
         gui.UpdateThread_Starter()
         gui.activateWindow()

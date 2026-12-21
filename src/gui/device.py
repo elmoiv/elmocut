@@ -2,7 +2,11 @@ import csv
 from datetime import datetime
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
+    QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -12,8 +16,10 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtGui import QPalette, QColor
 
+from constants import IS_LINUX
 from networking.nicknames import Nicknames
 from networking.diverter import ElmoDivert
+from networking.limiter import BandwidthLimiter
 from tools.qtools import MsgType, clickable, copy_to_clipboard, install_table_copy
 from ui.ui_device import Ui_MainWindow
 from models.device import Device
@@ -85,6 +91,59 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
 
         self.btnStartWatch.clicked.connect(self.start_watching)
         self.btnStopWatch.clicked.connect(self.stop_watching)
+
+        # Bandwidth Limit group box placed below Nickname on the left panel
+        self._throttle_units = [
+            ('Mbit/s', 125.0, 1.0, 10000.0),
+            ('MB/s', 1024.0, 0.5, 10000.0),
+            ('KB/s', 1.0, 50.0, 100000.0),
+        ]
+        self._current_unit_idx = 0
+
+        self.groupThrottle = QGroupBox("Bandwidth Limit", parent=self.centralwidget)
+        self.groupThrottle.setMinimumSize(300, 0)
+        self.groupThrottle.setMaximumSize(310, 16777215)
+        throttle_layout = QGridLayout(self.groupThrottle)
+
+        lbl_unit = QLabel("Unit:", parent=self.groupThrottle)
+        self.comboThrottleUnit = QComboBox(parent=self.groupThrottle)
+        self.comboThrottleUnit.addItems([u[0] for u in self._throttle_units])
+        self.comboThrottleUnit.setCurrentIndex(0)  # Default: Mbit/s
+        self.comboThrottleUnit.currentIndexChanged.connect(self._on_throttle_unit_changed)
+
+        self.lblThrottleDl = QLabel("Download (Mbit/s):", parent=self.groupThrottle)
+        self.spinDownload = QDoubleSpinBox(parent=self.groupThrottle)
+        self.spinDownload.setDecimals(2)
+        self.spinDownload.setRange(0.0, 10000.0)
+        self.spinDownload.setSingleStep(1.0)
+        self.spinDownload.setSpecialValueText("Unlimited")
+
+        self.lblThrottleUl = QLabel("Upload (Mbit/s):", parent=self.groupThrottle)
+        self.spinUpload = QDoubleSpinBox(parent=self.groupThrottle)
+        self.spinUpload.setDecimals(2)
+        self.spinUpload.setRange(0.0, 10000.0)
+        self.spinUpload.setSingleStep(1.0)
+        self.spinUpload.setSpecialValueText("Unlimited")
+
+        self.btnStartThrottle = QPushButton("Limit", parent=self.groupThrottle)
+        self.btnStopThrottle = QPushButton("Stop", parent=self.groupThrottle)
+        self.btnStopThrottle.setEnabled(False)
+        self.btnStartThrottle.clicked.connect(self.start_throttling)
+        self.btnStopThrottle.clicked.connect(self.stop_throttling)
+
+        self.lblThrottleStatus = QLabel("Not limited", parent=self.groupThrottle)
+        self.lblThrottleStatus.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        throttle_layout.addWidget(lbl_unit, 0, 0)
+        throttle_layout.addWidget(self.comboThrottleUnit, 0, 1)
+        throttle_layout.addWidget(self.lblThrottleDl, 1, 0)
+        throttle_layout.addWidget(self.spinDownload, 1, 1)
+        throttle_layout.addWidget(self.lblThrottleUl, 2, 0)
+        throttle_layout.addWidget(self.spinUpload, 2, 1)
+        throttle_layout.addWidget(self.btnStartThrottle, 3, 0)
+        throttle_layout.addWidget(self.btnStopThrottle, 3, 1)
+        throttle_layout.addWidget(self.lblThrottleStatus, 4, 0, 1, 2)
+        self.gridLayout.addWidget(self.groupThrottle, 3, 0, 1, 1)
 
         self.url_captured.connect(self._handle_device_watched)
 
@@ -290,6 +349,145 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
             del self.elmocut.watched_devices[self.device.mac]
             self.elmocut.showDevices()
 
+    def _unit_info(self, idx: int = None):
+        if idx is None:
+            idx = self.comboThrottleUnit.currentIndex()
+        if idx < 0 or idx >= len(self._throttle_units):
+            idx = 0
+        return self._throttle_units[idx]
+
+    def _on_throttle_unit_changed(self, new_idx: int):
+        old_name, old_factor, _old_step, _old_max = self._unit_info(self._current_unit_idx)
+        new_name, new_factor, new_step, new_max = self._unit_info(new_idx)
+        self._current_unit_idx = new_idx
+
+        dl_kbps = self.spinDownload.value() * old_factor
+        ul_kbps = self.spinUpload.value() * old_factor
+
+        self.lblThrottleDl.setText(f"Download ({new_name}):")
+        self.lblThrottleUl.setText(f"Upload ({new_name}):")
+        for spin in (self.spinDownload, self.spinUpload):
+            spin.setRange(0.0, new_max)
+            spin.setSingleStep(new_step)
+
+        self.spinDownload.setValue(round(dl_kbps / new_factor, 2) if dl_kbps > 0 else 0.0)
+        self.spinUpload.setValue(round(ul_kbps / new_factor, 2) if ul_kbps > 0 else 0.0)
+
+        if self.device and self.device.mac in self.elmocut.throttled_devices:
+            lim = self.elmocut.throttled_devices[self.device.mac]
+            self.lblThrottleStatus.setText(
+                self._format_throttle_status(lim.download_kbps, lim.upload_kbps, new_name, new_factor)
+            )
+
+    @staticmethod
+    def _format_rate(value: float, unit_name: str) -> str:
+        if abs(value - round(value)) < 1e-6:
+            return f"{int(round(value))} {unit_name}"
+        return f"{value:.2f}".rstrip('0').rstrip('.') + f" {unit_name}"
+
+    @classmethod
+    def _format_throttle_status(cls, dl_kbps: int, ul_kbps: int, unit_name: str = 'Mbit/s', factor: float = 125.0) -> str:
+        dl_str = cls._format_rate(dl_kbps / factor, unit_name) if dl_kbps > 0 else "Unlimited"
+        ul_str = cls._format_rate(ul_kbps / factor, unit_name) if ul_kbps > 0 else "Unlimited"
+        return f"Active: ↓ {dl_str} | ↑ {ul_str}"
+
+    def _to_kbps(self, value: float, factor: float) -> int:
+        if value <= 0:
+            return 0
+        return max(1, int(round(value * factor)))
+
+    def start_throttling(self):
+        if self.device is None:
+            return
+        if self.device.mac in self.elmocut.killer.killed:
+            MsgType.WARN(
+                self,
+                'Cannot Limit Device!',
+                'This device is currently killed.\nUnkill it first to limit its bandwidth.'
+            )
+            return
+
+        unit_name, factor, _step, _max = self._unit_info()
+        dl_val = self.spinDownload.value()
+        ul_val = self.spinUpload.value()
+        dl = self._to_kbps(dl_val, factor)
+        ul = self._to_kbps(ul_val, factor)
+        if dl == 0 and ul == 0:
+            MsgType.WARN(
+                self,
+                'No Limit Set',
+                f'Please set a Download and/or Upload limit greater than 0 {unit_name}.'
+            )
+            return
+
+        status_text = self._format_throttle_status(dl, ul, unit_name, factor)
+        dl_disp = self._format_rate(dl_val, unit_name) if dl > 0 else '∞'
+        ul_disp = self._format_rate(ul_val, unit_name) if ul > 0 else '∞'
+
+        # Live rate update if already throttled
+        existing = self.elmocut.throttled_devices.get(self.device.mac)
+        if existing is not None:
+            existing.update_limits(dl, ul)
+            self.lblThrottleStatus.setText(status_text)
+            self.elmocut.update_throttle_blink_timer()
+            self.elmocut.showDevices()
+            self.elmocut.log(f'Updated limit for {self.device.ip}: ↓{dl_disp} ↑{ul_disp}', 'orange')
+            return
+
+        if IS_LINUX:
+            if not self.elmocut.ip_forwarding_enabled:
+                if not self.elmocut.request_enable_ip_forwarding():
+                    return
+        else:
+            if self.elmocut.ip_forwarding_enabled:
+                if not self.elmocut.request_disable_ip_forwarding():
+                    return
+
+        limiter = BandwidthLimiter(
+            victim_ip=self.device.ip,
+            victim_mac=self.device.mac,
+            gateway_ip=self.elmocut.scanner.router_ip,
+            router_mac=self.elmocut.scanner.router_mac,
+            my_mac=self.elmocut.scanner.my_mac,
+            my_ip=self.elmocut.scanner.my_ip,
+            interface=self.elmocut.scanner.iface.name,
+            victim_ipv6_addrs=self.device.ipv6_addrs,
+            gateway_ipv6_addrs=self.elmocut.scanner.router_ipv6_addrs,
+            download_kbps=dl,
+            upload_kbps=ul,
+        )
+        if not limiter.is_same_segment():
+            MsgType.WARN(
+                self,
+                'Device Unreachable!',
+                'This device did not respond on the local network segment.\n\n'
+                'It may be on an isolated band/SSID (e.g. 5GHz vs 2.4GHz) or a\n'
+                'VLAN with client isolation enabled — limiting cannot cross that\n'
+                'boundary. Try disabling client/AP isolation on the router, or\n'
+                'connect both devices to the same band/SSID.'
+            )
+            return
+
+        self.elmocut.throttled_devices[self.device.mac] = limiter
+        limiter.start()
+        self.btnStopThrottle.setEnabled(True)
+        self.btnStartThrottle.setText("Update")
+        self.lblThrottleStatus.setText(status_text)
+        self.elmocut.update_throttle_blink_timer()
+        self.elmocut.showDevices()
+        self.elmocut.log(f'Limiting {self.device.ip}: ↓{dl_disp} ↑{ul_disp}', 'orange')
+
+    def stop_throttling(self):
+        self.btnStopThrottle.setEnabled(False)
+        if self.device and self.device.mac in self.elmocut.throttled_devices:
+            limiter = self.elmocut.throttled_devices.pop(self.device.mac)
+            limiter.stop()
+            self.btnStartThrottle.setText("Limit")
+            self.lblThrottleStatus.setText("Not limited")
+            self.elmocut.update_throttle_blink_timer()
+            self.elmocut.showDevices()
+            self.elmocut.log(f'Removed limit for {self.device.ip}', 'lime')
+
     def load(self, device, current_row):
         if device.name and device.name != '-':
             display = device.name
@@ -311,6 +509,23 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         is_watching = device.mac in self.elmocut.watched_devices
         self.btnStartWatch.setEnabled(not is_watching)
         self.btnStopWatch.setEnabled(is_watching)
+
+        unit_name, factor, _step, _max = self._unit_info()
+        limiter = self.elmocut.throttled_devices.get(device.mac)
+        if limiter is not None:
+            self.spinDownload.setValue(round(limiter.download_kbps / factor, 2) if limiter.download_kbps > 0 else 0.0)
+            self.spinUpload.setValue(round(limiter.upload_kbps / factor, 2) if limiter.upload_kbps > 0 else 0.0)
+            self.btnStartThrottle.setText("Update")
+            self.btnStopThrottle.setEnabled(True)
+            self.lblThrottleStatus.setText(
+                self._format_throttle_status(limiter.download_kbps, limiter.upload_kbps, unit_name, factor)
+            )
+        else:
+            self.spinDownload.setValue(0.0)
+            self.spinUpload.setValue(0.0)
+            self.btnStartThrottle.setText("Limit")
+            self.btnStopThrottle.setEnabled(False)
+            self.lblThrottleStatus.setText("Not limited")
 
     def setPlaceholderColor(self):
         pal = self.txtNickname.palette()

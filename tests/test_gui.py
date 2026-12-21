@@ -460,3 +460,99 @@ def test_update_version_comparison(qapp, isolate_settings):
     mock_info.assert_called_once()
     assert 'new version' in mock_info.call_args[0][2].lower()
     win.tray_icon.hide()
+
+
+def test_device_window_throttle_and_orange_blink(qapp, isolate_settings):
+    win, _ = _make_gui(qapp)
+    devices = _sample_devices()
+    win.scanner.devices = devices
+    win.showDevices()
+
+    win.tableScan.selectRow(2)
+    win.deviceDoubleClicked()
+    dev_win = win.device_windows[devices[2].mac]
+
+    # 0 / 0 KB/s must warn and NOT start throttling
+    dev_win.spinDownload.setValue(0)
+    dev_win.spinUpload.setValue(0)
+    with patch('gui.device.MsgType.WARN') as mock_warn:
+        dev_win.start_throttling()
+    mock_warn.assert_called_once()
+    assert devices[2].mac not in win.throttled_devices
+
+    # Killed device must warn and NOT start throttling
+    win.killer.killed[devices[2].mac] = devices[2]
+    dev_win.spinDownload.setValue(100)
+    with patch('gui.device.MsgType.WARN') as mock_warn:
+        dev_win.start_throttling()
+    mock_warn.assert_called_once()
+    win.killer.killed.clear()
+
+    # Default unit must be Mbit/s with Mbit/s, MB/s, KB/s options
+    assert dev_win.comboThrottleUnit.currentText() == 'Mbit/s'
+    assert [dev_win.comboThrottleUnit.itemText(i) for i in range(dev_win.comboThrottleUnit.count())] == [
+        'Mbit/s', 'MB/s', 'KB/s'
+    ]
+
+    # Start throttling in Mbit/s (2 Mbit/s DL = 250 KB/s, 1 Mbit/s UL = 125 KB/s)
+    fake_limiter = MagicMock()
+    fake_limiter.is_same_segment.return_value = True
+    fake_limiter.download_kbps = 250
+    fake_limiter.upload_kbps = 125
+    fake_limiter.stop.return_value = None
+    win.ip_forwarding_enabled = False
+    dev_win.spinDownload.setValue(2.0)
+    dev_win.spinUpload.setValue(1.0)
+
+    with patch('gui.device.IS_LINUX', False), \
+         patch('gui.device.BandwidthLimiter', return_value=fake_limiter) as mock_cls:
+        dev_win.start_throttling()
+
+    assert mock_cls.call_args.kwargs['download_kbps'] == 250
+    assert mock_cls.call_args.kwargs['upload_kbps'] == 125
+    assert devices[2].mac in win.throttled_devices
+    fake_limiter.start.assert_called_once()
+    assert win._blink_timer.isActive() is True
+    assert dev_win.btnStopThrottle.isEnabled() is True
+    assert dev_win.btnStartThrottle.text() == 'Update'
+    assert '2 Mbit/s' in dev_win.lblThrottleStatus.text()
+    assert '1 Mbit/s' in dev_win.lblThrottleStatus.text()
+
+    # Blink toggles row color between dark orange and bright orange
+    c1 = win.tableScan.item(2, 0).background().color().name()
+    win._toggle_throttle_blink()
+    c2 = win.tableScan.item(2, 0).background().color().name()
+    assert {c1, c2} == {'#b35900', '#ff8c00'}
+
+    # Kill/Unkill buttons disabled while throttled
+    win.tableScan.selectRow(2)
+    win.deviceClicked()
+    assert win.btnKill.isEnabled() is False
+    assert win.btnUnkill.isEnabled() is False
+
+    # Switch unit to MB/s and update rate (1 MB/s = 1024 KB/s)
+    dev_win.comboThrottleUnit.setCurrentText('MB/s')
+    assert dev_win.lblThrottleDl.text() == 'Download (MB/s):'
+    dev_win.spinDownload.setValue(1.0)
+    dev_win.spinUpload.setValue(0.0)
+    dev_win.start_throttling()
+    fake_limiter.update_limits.assert_called_once_with(1024, 0)
+    assert '1 MB/s' in dev_win.lblThrottleStatus.text()
+
+    # Switch unit to KB/s and verify live update (250 KB/s)
+    dev_win.comboThrottleUnit.setCurrentText('KB/s')
+    assert dev_win.lblThrottleDl.text() == 'Download (KB/s):'
+    dev_win.spinDownload.setValue(250.0)
+    dev_win.spinUpload.setValue(0.0)
+    dev_win.start_throttling()
+    assert fake_limiter.update_limits.call_args[0] == (250, 0)
+    assert '250 KB/s' in dev_win.lblThrottleStatus.text()
+
+    # Stopping throttling cleans up and stops blink timer
+    dev_win.stop_throttling()
+    fake_limiter.stop.assert_called_once()
+    assert devices[2].mac not in win.throttled_devices
+    assert win._blink_timer.isActive() is False
+    assert dev_win.btnStopThrottle.isEnabled() is False
+    assert dev_win.btnStartThrottle.text() == 'Limit'
+    win.tray_icon.hide()

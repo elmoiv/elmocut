@@ -113,6 +113,7 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
   - Displays device hostnames via reverse DNS, local hostname, DHCP sniffer, `avahi-resolve`, and NetBIOS NBSTAT (UDP/137).
   - Dual-stack ARP (IPv4) + NDP (`ICMPv6ND_NA`) spoofing and restoration on exit/stop.
   - Automatic dual-stack forwarding (including temporary `iptables`/`ip6tables` `FORWARD` rules on Linux so UFW does not drop sniffed traffic, and `accept_ra=2` for IPv6).
+- **Per-device Bandwidth Throttling**: Set Download & Upload limits (KB/s) directly inside the Device window (Linux kernel `tc` HTB + Windows userspace token-bucket forwarder). Throttled devices blink **orange** in the main list.
 - Live background device discovery (passively adds newly appearing devices via ARP, NDP, and DHCP without waiting for a manual scan).
 - Enhanced **URL / Traffic Watcher**:
   - MAC-based capture capturing both IPv4 and rotating IPv6 privacy addresses.
@@ -195,6 +196,17 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
     <td><samp>-</samp></td>
   </tr>
 </table>
+
+### Device Row Colors
+
+| Row Color | Meaning |
+| :--- | :--- |
+| **Purple** (`#9b59b6`) | **Router / Gateway** (protected admin device) |
+| **Green** (`#00ff00`) | **Your own device (`Me`)** (protected admin device) |
+| **Flashing Orange** (`#ff8c00` ↔ `#b35900`) | **Bandwidth-limited** (Download and/or Upload speed is actively throttled) |
+| **Yellow** (`#ffff00`) | **Watched** (URL / traffic watcher is actively capturing this device) |
+| **Red** (`#ff0000`) | **Killed** (blocked from internet access via ARP/NDP spoofing) |
+| **Default (no highlight)** | **Normal active device** (connected, not blocked, watched, or throttled) |
  
 ## Run From Source
 
@@ -256,7 +268,7 @@ Now run: `build_windows.bat`
 
 ## TODO
 * [x] ***Work properly on any Windows language.***
-* [ ] Control download and upload limit of connected devices.
+* [x] ***Control download and upload limit of connected devices.***
 * [ ] Protect elmoCut user from other spoofers.
 * [x] ***Select between available interfaces.***
 * [x] ***Dump traffic from any device.***

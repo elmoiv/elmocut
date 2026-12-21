@@ -301,9 +301,11 @@ class Scanner:
                 self.devices.remove(device)
 
         watched_devices = getattr(self.parent, 'watched_devices', {})
+        throttled_devices = getattr(self.parent, 'throttled_devices', {})
         device_windows = getattr(self.parent, 'device_windows', {})
         present_macs = {d.mac for d in self.devices}
-        for mac in set(watched_devices.keys()) - present_macs:
+        preserved_macs = (set(watched_devices.keys()) | set(throttled_devices.keys())) - present_macs
+        for mac in preserved_macs:
             window = device_windows.get(mac)
             if window and window.device:
                 self.devices.append(window.device)
