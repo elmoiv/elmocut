@@ -1,7 +1,7 @@
 import os
-from PyQt6.QtGui import QColor
-from PyQt6.QtWidgets import QApplication, QMessageBox as QMsg
-from PyQt6.QtCore import pyqtSignal, QEvent, QObject
+from PyQt6.QtGui import QColor, QKeySequence, QShortcut
+from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox as QMsg
+from PyQt6.QtCore import pyqtSignal, QEvent, QObject, Qt
 
 
 class Buttons:
@@ -93,3 +93,52 @@ def clickable(widget):
     _filter = Filter(widget)
     widget.installEventFilter(_filter)
     return _filter.clicked
+
+
+def install_table_copy(table, on_copied=None):
+    """
+    Enable Ctrl+C and a right-click context menu (Copy Cell / Copy Row)
+    on any QTableWidget so all fields can be copied effortlessly.
+    """
+    def _copy_cell():
+        item = table.currentItem()
+        if item is None:
+            return
+        text = item.text()
+        copy_to_clipboard(text)
+        if callable(on_copied):
+            on_copied(text)
+
+    def _copy_row():
+        row = table.currentRow()
+        if row < 0:
+            return
+        vals = []
+        for col in range(table.columnCount()):
+            it = table.item(row, col)
+            vals.append(it.text() if it is not None else '')
+        text = '\t'.join(vals)
+        copy_to_clipboard(text)
+        if callable(on_copied):
+            on_copied(text)
+
+    def _show_menu(pos):
+        if table.itemAt(pos) is None:
+            return
+        menu = QMenu(table)
+        act_cell = menu.addAction('Copy Cell')
+        act_row = menu.addAction('Copy Row')
+        chosen = menu.exec(table.viewport().mapToGlobal(pos))
+        if chosen == act_cell:
+            _copy_cell()
+        elif chosen == act_row:
+            _copy_row()
+
+    table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+    table.customContextMenuRequested.connect(_show_menu)
+
+    shortcut = QShortcut(QKeySequence.StandardKey.Copy, table)
+    shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+    shortcut.activated.connect(_copy_cell)
+    # Keep reference on widget to prevent GC
+    table._copy_shortcut = shortcut

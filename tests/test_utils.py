@@ -165,3 +165,106 @@ def test_goto_fallback_webbrowser():
          patch('webbrowser.open') as mock_wb:
         utils.goto('https://example.com')
         mock_wb.assert_called_once_with('https://example.com')
+
+
+def test_get_network_cidr_all_private_ranges():
+    import ipaddress
+
+    samples = [
+        ('10.0.0.5/24', '10.0.0.0/24'),
+        ('10.10.2.5/23', '10.10.2.0/23'),
+        ('10.1.2.3/8', '10.0.0.0/8'),
+        ('172.16.0.4/16', '172.16.0.0/16'),
+        ('172.20.4.10/22', '172.20.4.0/22'),
+        ('192.168.178.33/24', '192.168.178.0/24'),
+        ('192.168.1.5/26', '192.168.1.0/26'),
+    ]
+    for ip_cidr, expected in samples:
+        fake_out = f'3: eth0    inet {ip_cidr} scope global eth0\\       valid_lft forever\n'
+        with patch('tools.utils.terminal', return_value=fake_out):
+            net = utils.get_network_cidr('eth0')
+        assert net == ipaddress.IPv4Network(expected)
+
+
+def test_get_scan_networks_small_medium_and_huge():
+    import ipaddress
+
+    # /26, /24, /23, /22, /20 scanned in full
+    for cidr in ('192.168.1.0/26', '192.168.178.0/24', '10.10.2.0/23', '172.20.4.0/22', '10.5.0.0/20'):
+        net = ipaddress.IPv4Network(cidr)
+        assert utils.get_scan_networks(net, str(net.network_address + 5)) == [net]
+
+    # /8 and /16 chunked to my_ip /24 (+ router /24 if different)
+    net_8 = ipaddress.IPv4Network('10.0.0.0/8')
+    res_8 = utils.get_scan_networks(net_8, '10.20.30.40', '10.20.0.1')
+    assert res_8 == [
+        ipaddress.IPv4Network('10.20.30.0/24'),
+        ipaddress.IPv4Network('10.20.0.0/24'),
+    ]
+
+    net_16 = ipaddress.IPv4Network('172.16.0.0/16')
+    res_16 = utils.get_scan_networks(net_16, '172.16.5.10', '172.16.5.1')
+    assert res_16 == [ipaddress.IPv4Network('172.16.5.0/24')]
+
+    assert utils.get_scan_networks(None, '10.0.0.1') == []
+
+
+def test_netbios_nbstat_parser():
+    # Minimal valid NBSTAT reply containing workstation "WORKSTATION-1  "<00> unique
+    header = b'\x13\x37\x84\x00\x00\x00\x00\x01\x00\x00\x00\x00'
+    question = b'\x20' + b'CK' + b'A' * 30 + b'\x00'
+    meta = b'\x00\x21\x00\x01\x00\x00\x00\x00\x00\x25'  # type, class, TTL, rdlen
+    num_names = b'\x02'
+    # First entry: group name (0x8000 set) -> must be skipped
+    entry_group = b'WORKGROUP      ' + b'\x00' + b'\x84\x00'
+    # Second entry: unique workstation name <00> -> must be returned
+    entry_host = b'MY-WIN-PC      ' + b'\x00' + b'\x04\x00'
+    pkt = header + question + meta + num_names + entry_group + entry_host
+    assert utils._parse_netbios_nbstat_response(pkt) == 'MY-WIN-PC'
+    assert utils._parse_netbios_nbstat_response(b'short') is None
+
+
+def test_get_hostname_sources_and_real_lan():
+    import socket
+
+    # Real local hostname (self)
+    local_host = socket.gethostname()
+    with patch('socket.gethostbyaddr', side_effect=socket.herror):
+        assert utils.get_hostname('192.168.178.33', is_self=True) == local_host
+
+    # Real gateway reverse DNS on host LAN
+    default = utils.get_default_iface()
+    gw_ip = utils.get_gateway_ip(default.name)
+    if gw_ip != '0.0.0.0':
+        gw_host = utils.get_hostname(gw_ip)
+        assert gw_host != '-'
+
+    # Reverse DNS hit
+    with patch('socket.gethostbyaddr', return_value=('router.home.', [], ['10.0.0.1'])):
+        assert utils.get_hostname('10.0.0.1') == 'router.home'
+
+    # DHCP sniffer fallback
+    dhcp = {'AA:BB:CC:11:22:33': 'pixel-phone'}
+    with patch('socket.gethostbyaddr', side_effect=socket.herror):
+        assert utils.get_hostname('10.0.0.99', dhcp_hostnames=dhcp, mac='aa-bb-cc-11-22-33') == 'pixel-phone'
+
+    # NetBIOS fallback
+    with patch('socket.gethostbyaddr', side_effect=socket.herror), \
+         patch('shutil.which', return_value=None), \
+         patch('tools.utils.resolve_netbios_name', return_value='WIN-BOX'):
+        assert utils.get_hostname('10.0.0.50') == 'WIN-BOX'
+
+    # Unknown fallback -> '-'
+    with patch('socket.gethostbyaddr', side_effect=socket.herror), \
+         patch('shutil.which', return_value=None), \
+         patch('tools.utils.resolve_netbios_name', return_value=None):
+        assert utils.get_hostname('10.0.0.51') == '-'
+
+
+def test_resolve_hostnames_batch():
+    pairs = [('10.0.0.10', 'AA:BB:CC:00:00:01'), ('10.0.0.11', 'AA:BB:CC:00:00:02')]
+    with patch('tools.utils.get_hostname', side_effect=lambda ip, *a: f'host-{ip.split(".")[-1]}'):
+        res = utils.resolve_hostnames_batch(pairs)
+    assert res == {'10.0.0.10': 'host-10', '10.0.0.11': 'host-11'}
+    assert utils.resolve_hostnames_batch([]) == {}
+

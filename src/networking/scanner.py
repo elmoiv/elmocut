@@ -1,4 +1,5 @@
 from concurrent.futures.thread import ThreadPoolExecutor
+import ipaddress
 import shlex
 import threading
 from time import sleep
@@ -12,13 +13,18 @@ from tools.utils import (
     get_default_iface,
     get_gateway_ip,
     get_gateway_mac,
+    get_hostname,
     get_iface_by_name,
     get_my_ip,
+    get_network_cidr,
+    get_scan_networks,
     get_vendor,
     good_mac,
+    resolve_hostnames_batch,
     terminal,
     threaded,
 )
+from tools.utils_gui import has_network_privileges
 from constants import *
 from models.device import Device
 from enums import DeviceType
@@ -31,8 +37,8 @@ class Scanner:
     def __init__(self, _parent):
         self.parent = _parent
         self.iface = get_default_iface()
-        self.device_count = 25
-        self.max_threads = 8
+        self.device_count = 255
+        self.max_threads = 32
         self.__ping_done = 0
         self.__ping_lock = threading.Lock()
         self.devices = []
@@ -42,17 +48,30 @@ class Scanner:
         self.router_mac = GLOBAL_MAC
         self.my_ip = '127.0.0.1'
         self.my_mac = GLOBAL_MAC
+        self.network = None
+        self.scan_networks = []
+        self._ping_discovered = {}
+        self.dhcp_sniffer = None
         self.ips = []
         self.me = {}
         self.perfix = None
         self.qt_progress_signal = int
+        self.qt_max_progress_signal = None
         self.qt_log_signal = print
 
     def generate_ips(self):
+        if self.scan_networks:
+            self.ips = [
+                str(ip)
+                for net in self.scan_networks
+                for ip in net.hosts()
+                if str(ip) != self.my_ip
+            ]
+            return
         if not self.perfix:
             self.ips = []
             return
-        self.ips = [f'{self.perfix}.{i}' for i in range(1, self.device_count)]
+        self.ips = [f'{self.perfix}.{i}' for i in range(1, max(2, self.device_count))]
 
     def init(self):
         """
@@ -67,8 +86,21 @@ class Scanner:
         self.my_ip = get_my_ip(self.iface.name)
         self.my_mac = good_mac(self.iface.mac)
 
+        self.network = get_network_cidr(self.iface.name)
+        self.scan_networks = get_scan_networks(self.network, self.my_ip, self.router_ip)
+
         self.perfix = self.my_ip.rsplit(".", 1)[0]
         self.generate_ips()
+
+    def _iter_arp_chunks(self):
+        """Split scan_networks into /24 or smaller chunks suitable for arping."""
+        chunks = []
+        for net in self.scan_networks:
+            if net.prefixlen < 24:
+                chunks.extend(net.subnets(new_prefix=24))
+            else:
+                chunks.append(net)
+        return chunks
 
     def flush_arp(self):
         """
@@ -107,6 +139,7 @@ class Scanner:
             mac=self.my_mac,
             vendor=get_vendor(self.my_mac),
             dtype=DeviceType.OWNER,
+            hostname=get_hostname(self.my_ip, is_self=True),
             name='',
             admin=True
         )
@@ -122,6 +155,7 @@ class Scanner:
             mac=self.router_mac,
             vendor=get_vendor(self.router_mac),
             dtype=DeviceType.ROUTER,
+            hostname=get_hostname(self.router_ip),
             name='',
             admin=True
         )
@@ -130,7 +164,8 @@ class Scanner:
 
     def devices_appender(self, scan_result):
         """
-        Append scan results to self.devices
+        Append scan results to self.devices with full 32-bit IPv4 sorting
+        and parallel hostname resolution.
         """
         nicknames = Nicknames()
 
@@ -143,12 +178,13 @@ class Scanner:
             if len(entry) >= 2 and _is_valid_ipv4(entry[0]) and entry[1]:
                 valid_entries.append((entry[0], entry[1]))
 
-        # Sort by last part of ip xxx.xxx.x.y
+        # Sort by full 32-bit IPv4 address (handles /23, /22, 10.x, 172.x, etc.)
         valid_entries = sorted(
             valid_entries,
-            key=lambda i: int(i[0].split('.')[-1])
+            key=lambda i: ipaddress.IPv4Address(i[0])
         )
 
+        pending = []
         for ip, mac in valid_entries:
             mac = good_mac(mac)
 
@@ -161,12 +197,19 @@ class Scanner:
                 self.old_ips[mac] = ip
                 unique.append(mac)
 
+            pending.append((ip, mac))
+
+        dhcp_hostnames = getattr(self.dhcp_sniffer, 'hostnames', None)
+        hostnames_map = resolve_hostnames_batch(pending, dhcp_hostnames=dhcp_hostnames)
+
+        for ip, mac in pending:
             self.devices.append(
                 Device(
                     ip=ip,
                     mac=mac,
                     vendor=get_vendor(mac),
                     dtype=DeviceType.USER,
+                    hostname=hostnames_map.get(ip, '-'),
                     name=nicknames.get_name(mac),
                     admin=False
                 )
@@ -243,39 +286,105 @@ class Scanner:
                 results.append([ip, mac])
         return results
 
-    def arping_cache(self):
-        """
-        Read system ARP/neighbor cache after pinging
-        """
+    def _get_neighbor_entries(self):
+        """Return valid [ip, mac] entries from Linux neighbor cache filtered to self.network."""
         if IS_LINUX:
             if not self.iface or self.iface.name == 'NULL':
-                self.devices_appender([])
-                return
+                return []
             ip_cmd = _find_cmd('ip')
             scan_result = terminal(
                 f'{shlex.quote(ip_cmd)} -4 neigh show dev {shlex.quote(self.iface.name)}',
                 quiet=True
             )
-            clean_result = self._parse_linux_neigh(scan_result)
-            if not clean_result:
-                clean_result = self._read_proc_arp()
-            self.devices_appender(clean_result)
-            return
+            entries = self._parse_linux_neigh(scan_result)
+            if not entries:
+                entries = self._read_proc_arp()
+        else:
+            scan_result = terminal(CMD_ARP_CACHE(self.my_ip))
+            if not scan_result:
+                return []
+            entries = [line.split()[:2] for line in scan_result.split('\n') if line.split()]
 
-        # Windows: Correct scan result when working with specific interface
-        scan_result = terminal(CMD_ARP_CACHE(self.my_ip))
+        if self.network is not None:
+            filtered = []
+            for entry in entries:
+                if len(entry) >= 2 and _is_valid_ipv4(entry[0]):
+                    try:
+                        if ipaddress.IPv4Address(entry[0]) in self.network:
+                            filtered.append([entry[0], good_mac(entry[1])])
+                    except ValueError:
+                        continue
+            return filtered
+        return [[e[0], good_mac(e[1])] for e in entries if len(e) >= 2 and _is_valid_ipv4(e[0])]
 
-        if not scan_result:
-            print('ARP error has been caught!')
+    @staticmethod
+    def _merge_entries(*entry_lists):
+        """Merge multiple collections of (ip, mac) pairs, deduplicating by IP."""
+        merged = {}
+        for entries in entry_lists:
+            for entry in entries:
+                if len(entry) >= 2 and _is_valid_ipv4(entry[0]) and entry[1]:
+                    merged[entry[0]] = good_mac(entry[1])
+        return [[ip, mac] for ip, mac in merged.items()]
+
+    def _snapshot_neighbors(self):
+        for ip, mac in self._get_neighbor_entries():
+            self._ping_discovered[ip] = mac
+
+    def _run_arp_chunks(self, timeout=2, retry=1, inter=0.002, emit_progress=False):
+        chunks = self._iter_arp_chunks()
+        if not chunks:
+            return []
+
+        if emit_progress and callable(self.qt_max_progress_signal):
+            self.qt_max_progress_signal(len(chunks))
+
+        discovered = []
+        for idx, chunk in enumerate(chunks, start=1):
+            try:
+                scan_result = arping(
+                    str(chunk),
+                    iface=self.iface.name,
+                    verbose=0,
+                    timeout=timeout,
+                    retry=retry,
+                    inter=inter,
+                )
+                discovered.extend([(i[1].psrc, i[1].src) for i in scan_result[0]])
+            except (PermissionError, OSError) as e:
+                print(f'[Scanner] ARP scan failed ({e}). Run with root or CAP_NET_RAW/CAP_NET_ADMIN.')
+                break
+            except Exception as e:
+                print(f'[Scanner] ARP scan error on {chunk}: {e}')
+            finally:
+                if emit_progress and callable(self.qt_progress_signal):
+                    self.qt_progress_signal(idx)
+
+        return discovered
+
+    def arping_cache(self):
+        """
+        Combine ping-scan neighbor snapshots, fresh neighbor cache, and (when privileged
+        on Linux) a supplementary ARP sweep to catch hosts that drop ICMP.
+        """
+        if not self.iface or self.iface.name == 'NULL':
             self.devices_appender([])
             return
 
-        clean_result = [line.split()[:2] for line in scan_result.split('\n') if line.split()]
-        self.devices_appender(clean_result)
+        cached = [[ip, mac] for ip, mac in self._ping_discovered.items()]
+        fresh = self._get_neighbor_entries()
+        extra_arp = []
+        if IS_LINUX and has_network_privileges():
+            extra_arp = self._run_arp_chunks(timeout=1.5, retry=0, inter=0.002, emit_progress=False)
+
+        merged = self._merge_entries(cached, fresh, extra_arp)
+        if not merged:
+            print('ARP error has been caught!')
+        self.devices_appender(merged)
 
     def arp_scan(self):
         """
-        Scan using Scapy arping method
+        Scan across all detected subnet chunks using Scapy arping merged with kernel neighbor cache.
         """
         self.init()
 
@@ -285,52 +394,52 @@ class Scanner:
             return
 
         self.generate_ips()
-        target_ip = self.router_ip if self.router_ip and self.router_ip != '0.0.0.0' else self.my_ip
-        if not target_ip or target_ip == '0.0.0.0' or target_ip.startswith('127.'):
-            self.devices_appender([])
-            return
+        if not self.scan_networks:
+            target_ip = self.router_ip if self.router_ip and self.router_ip != '0.0.0.0' else self.my_ip
+            if not target_ip or target_ip == '0.0.0.0' or target_ip.startswith('127.'):
+                self.devices_appender([])
+                return
+            self.scan_networks = [ipaddress.IPv4Network(f'{target_ip}/24', strict=False)]
 
-        try:
-            scan_result = arping(
-                f"{target_ip}/24",
-                iface=self.iface.name,
-                verbose=0,
-                timeout=1
-            )
-            clean_result = [(i[1].psrc, i[1].src) for i in scan_result[0]]
-        except (PermissionError, OSError) as e:
-            print(f'[Scanner] ARP scan failed ({e}). Run with root or CAP_NET_RAW/CAP_NET_ADMIN.')
-            clean_result = []
-        except Exception as e:
-            print(f'[Scanner] ARP scan error: {e}')
-            clean_result = []
-
-        self.devices_appender(clean_result)
+        arp_entries = self._run_arp_chunks(timeout=2, retry=1, inter=0.002, emit_progress=True)
+        neigh_entries = self._get_neighbor_entries()
+        merged = self._merge_entries(neigh_entries, arp_entries)
+        self.devices_appender(merged)
 
     def ping_scan(self):
         """
-        Ping all devices in the subnet prefix using a bounded thread pool.
+        Ping all hosts in the detected scan_networks using a bounded thread pool,
+        periodically snapshotting the neighbor cache to avoid Linux gc_thresh1 eviction.
         """
         self.init()
         with self.__ping_lock:
             self.__ping_done = 0
+        self._ping_discovered = {}
 
         self.generate_ips()
         if not self.ips:
             return True
 
         target_total = len(self.ips)
+        if callable(self.qt_max_progress_signal):
+            self.qt_max_progress_signal(target_total)
+
         self.ping_thread_pool()
 
+        last_snapshot = 0
         while True:
             with self.__ping_lock:
                 done = self.__ping_done
             if callable(self.qt_progress_signal):
                 self.qt_progress_signal(done)
+            if done - last_snapshot >= 64:
+                self._snapshot_neighbors()
+                last_snapshot = done
             if done >= target_total:
                 break
             sleep(0.01)
 
+        self._snapshot_neighbors()
         return True
 
     @threaded

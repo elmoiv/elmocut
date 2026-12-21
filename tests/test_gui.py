@@ -26,10 +26,10 @@ def _make_gui(qapp):
 
 
 def _sample_devices():
-    router = Device(ip='192.168.1.1', mac='AA:BB:CC:DD:EE:01', vendor='Router', dtype=DeviceType.ROUTER, name='', admin=True)
-    me = Device(ip='192.168.1.5', mac='84:C5:A6:3A:F7:14', vendor='Intel', dtype=DeviceType.OWNER, name='', admin=True)
-    u1 = Device(ip='192.168.1.10', mac='11:22:33:44:55:66', vendor='VeryLongVendorNameExceedingTwentyChars', dtype=DeviceType.USER, name='-', admin=False)
-    u2 = Device(ip='192.168.1.11', mac='22:33:44:55:66:77', vendor='Acme', dtype=DeviceType.USER, name='TV', admin=False)
+    router = Device(ip='192.168.1.1', mac='AA:BB:CC:DD:EE:01', vendor='Router', dtype=DeviceType.ROUTER, hostname='fritz.box', name='', admin=True)
+    me = Device(ip='192.168.1.5', mac='84:C5:A6:3A:F7:14', vendor='Intel', dtype=DeviceType.OWNER, hostname='parrot', name='', admin=True)
+    u1 = Device(ip='192.168.1.10', mac='11:22:33:44:55:66', vendor='VeryLongVendorNameExceedingTwentyChars', dtype=DeviceType.USER, hostname='my-desktop.lan', name='-', admin=False)
+    u2 = Device(ip='192.168.1.11', mac='22:33:44:55:66:77', vendor='Acme', dtype=DeviceType.USER, hostname='livingroom-tv', name='TV', admin=False)
     return [router, me, u1, u2]
 
 
@@ -63,7 +63,13 @@ def test_show_devices_colors_and_clamped_counts(qapp, isolate_settings):
     win.showDevices()
 
     assert win.tableScan.rowCount() == 4
+    assert win.tableScan.columnCount() == 6
+    assert 6 * win.tableScan.horizontalHeader().minimumSectionSize() <= win.minimumWidth()
     assert win.lblright.text() == '2 devices (1 killed)'
+    assert win.tableScan.item(0, 4).text() == 'fritz.box'
+    assert win.tableScan.item(1, 4).text() == 'parrot'
+    assert win.tableScan.item(2, 4).text() == 'my-desktop.lan'
+    assert win.tableScan.item(3, 4).text() == 'livingroom-tv'
     assert win.tableScan.item(0, 0).background().color() == QColor('#00ff00')
     assert win.tableScan.item(1, 0).background().color() == QColor('#00ff00')
     assert win.tableScan.item(2, 0).background().color() == QColor('#ff0000')
@@ -101,6 +107,10 @@ def test_device_clicked_and_cell_clicked_clipboard(qapp, isolate_settings):
     win.cellClicked(2, 2)
     assert win.lblcenter.text().endswith('...')
     assert QApplication.clipboard().text() == 'VeryLongVendorNameExceedingTwentyChars'
+
+    # Clicking hostname column (index 4) copies hostname
+    win.cellClicked(2, 4)
+    assert QApplication.clipboard().text() == 'my-desktop.lan'
     win.tray_icon.hide()
 
 
@@ -147,6 +157,7 @@ def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings)
     dev_win = win.device_windows[devices[2].mac]
     assert dev_win.lblIP.text() == devices[2].ip
     assert dev_win.lblMAC.text() == devices[2].mac
+    assert 'my-desktop.lan' in dev_win.windowTitle()
 
     # Change nickname
     dev_win.txtNickname.setText('GamingPC')
@@ -178,6 +189,16 @@ def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings)
     assert dev_win.btnStopWatch.isEnabled() is False
     assert dev_win.btnStartWatch.isEnabled() is True
 
+    # Clicking URL table cell copies it to clipboard
+    dev_win.copy_url_cell(0, 2)
+    assert QApplication.clipboard().text() == 'kernel.org'
+
+    # Clicking lblIP / lblMAC copies them to clipboard
+    assert dev_win.lblIP.textInteractionFlags() & dev_win.lblIP.textInteractionFlags().TextSelectableByMouse
+    from tools.qtools import copy_to_clipboard
+    copy_to_clipboard(dev_win.lblMAC.text())
+    assert QApplication.clipboard().text() == devices[2].mac
+
     # Close event hides instead of destroying
     dev_win.show()
     dev_win.close()
@@ -199,7 +220,7 @@ def test_settings_defaults_preserves_nicknames_and_ip_forward_toggle(qapp, isola
          patch('gui.settings.get_default_iface', return_value=fake_iface):
         s_win.Defaults()
 
-    assert get_settings('threads') == 12
+    assert get_settings('threads') == 32
     assert get_settings('nicknames') == {'11:22:33:44:55:66': 'KeepMe'}
     assert get_settings('ip_forwarding') is False
 

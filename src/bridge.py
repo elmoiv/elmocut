@@ -1,9 +1,11 @@
 from PyQt6.QtCore import QThread, pyqtSignal
 from requests import get
 
+
 class ScanThread(QThread):
-    # Progress Bar value signal
+    # Progress Bar signals
     progress = pyqtSignal(int)
+    progress_max = pyqtSignal(int)
     thread_finished = pyqtSignal(bool)
 
     def __init__(self):
@@ -19,19 +21,20 @@ class ScanThread(QThread):
         else:
             self.easy()
 
-        # Emit show devices func to the thread finished reciever
+        # Emit show devices func to the thread finished receiver
         self.thread_finished.emit(True)
-    
+
     def easy(self):
-        # Fake progress cause Scapy can't handle QThread Signals
+        self.scanner.qt_max_progress_signal = self.progress_max.emit
+        self.scanner.qt_progress_signal = self.progress.emit
         self.scanner.arp_scan()
-    
+
     def hard(self):
-        # self.pinging_watcher() will use progress signal
-        # to update progress bar in GUI
+        self.scanner.qt_max_progress_signal = self.progress_max.emit
         self.scanner.qt_progress_signal = self.progress.emit
         self.scanner.ping_scan()
         self.scanner.arping_cache()
+
 
 class UpdateThread(QThread):
     thread_finished = pyqtSignal(bool)

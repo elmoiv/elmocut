@@ -1,5 +1,6 @@
+import ipaddress
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from scapy.all import DHCP, Ether
 
@@ -11,70 +12,101 @@ from networking.nicknames import Nicknames
 from networking.scanner import Scanner, DhcpSniffer
 
 
-def _make_scanner():
+def _make_scanner(my_ip='192.168.1.5', router_ip='192.168.1.1', cidr='192.168.1.0/24'):
     parent = SimpleNamespace(watched_devices={}, device_windows={})
-    iface = NetFace({'name': 'wlp2s0', 'guid': 'wlp2s0', 'mac': '84:C5:A6:3A:F7:14', 'ips': ['192.168.1.5']})
+    iface = NetFace({'name': 'wlp2s0', 'guid': 'wlp2s0', 'mac': '84:C5:A6:3A:F7:14', 'ips': [my_ip]})
     with patch('networking.scanner.get_default_iface', return_value=iface):
         s = Scanner(parent)
-    s.router_ip = '192.168.1.1'
+    s.router_ip = router_ip
     s.router_mac = 'AA:BB:CC:DD:EE:01'
-    s.my_ip = '192.168.1.5'
+    s.my_ip = my_ip
     s.my_mac = '84:C5:A6:3A:F7:14'
-    s.perfix = '192.168.1'
+    s.network = ipaddress.IPv4Network(cidr) if cidr else None
+    s.scan_networks = [s.network] if s.network else []
+    s.perfix = my_ip.rsplit('.', 1)[0]
     return s, parent
 
 
-def test_generate_ips():
-    s, _ = _make_scanner()
-    s.device_count = 10
+def test_generate_ips_from_cidr_and_fallback():
+    # /24 excluding self -> 253 hosts
+    s, _ = _make_scanner(my_ip='10.0.0.5', router_ip='10.0.0.1', cidr='10.0.0.0/24')
     s.generate_ips()
-    assert s.ips == [f'192.168.1.{i}' for i in range(1, 10)]
+    assert len(s.ips) == 253
+    assert '10.0.0.1' in s.ips
+    assert '10.0.0.254' in s.ips
+    assert '10.0.0.5' not in s.ips
 
-    s.perfix = None
-    s.generate_ips()
-    assert s.ips == []
+    # /23 -> 510 hosts minus self = 509
+    s23, _ = _make_scanner(my_ip='172.16.2.5', router_ip='172.16.2.1', cidr='172.16.2.0/23')
+    s23.generate_ips()
+    assert len(s23.ips) == 509
+    assert '172.16.3.254' in s23.ips
+
+    # Fallback when scan_networks empty
+    s_fb, _ = _make_scanner(cidr=None)
+    s_fb.device_count = 10
+    s_fb.generate_ips()
+    assert s_fb.ips == [f'192.168.1.{i}' for i in range(1, 10)]
+
+    s_fb.perfix = None
+    s_fb.generate_ips()
+    assert s_fb.ips == []
 
 
-def test_scanner_init():
+def test_scanner_init_populates_network():
     s, _ = _make_scanner()
+    net = ipaddress.IPv4Network('10.10.2.0/23')
     with patch('networking.scanner.get_iface_by_name', return_value=s.iface), \
-         patch('networking.scanner.get_gateway_ip', return_value='192.168.1.1'), \
+         patch('networking.scanner.get_gateway_ip', return_value='10.10.2.1'), \
          patch('networking.scanner.get_gateway_mac', return_value='AA:BB:CC:DD:EE:01') as mock_gw_mac, \
-         patch('networking.scanner.get_my_ip', return_value='192.168.1.5'):
+         patch('networking.scanner.get_my_ip', return_value='10.10.2.5'), \
+         patch('networking.scanner.get_network_cidr', return_value=net):
         s.init()
-    mock_gw_mac.assert_called_once_with('192.168.1.5', '192.168.1.1', 'wlp2s0')
-    assert s.perfix == '192.168.1'
+    mock_gw_mac.assert_called_once_with('192.168.1.5', '10.10.2.1', 'wlp2s0')
+    assert s.network == net
+    assert s.scan_networks == [net]
+    assert len(s._iter_arp_chunks()) == 2
+    assert str(s._iter_arp_chunks()[0]) == '10.10.2.0/24'
+    assert str(s._iter_arp_chunks()[1]) == '10.10.3.0/24'
 
 
-def test_devices_appender_sort_dedup_nicknames_and_watched(isolate_settings):
-    s, parent = _make_scanner()
+def test_devices_appender_full_ipv4_sort_hostnames_and_watched(isolate_settings):
+    s, parent = _make_scanner(my_ip='10.0.0.5', router_ip='10.0.0.1', cidr='10.0.0.0/23')
     Nicknames().set_name('11:22:33:44:55:66', 'Phone')
 
     watched_dev = Device(
-        ip='192.168.1.99', mac='AA:AA:AA:BB:BB:BB', vendor='Test',
-        dtype=DeviceType.USER, name='WatchedBox', admin=False
+        ip='10.0.1.99', mac='AA:AA:AA:BB:BB:BB', vendor='Test',
+        dtype=DeviceType.USER, hostname='watched.lan', name='WatchedBox', admin=False
     )
     parent.watched_devices['AA:AA:AA:BB:BB:BB'] = object()
     parent.device_windows['AA:AA:AA:BB:BB:BB'] = SimpleNamespace(device=watched_dev)
 
     scan_data = [
-        ('192.168.1.20', '22-22-22-22-22-22'),
-        ('192.168.1.1', 'AA:BB:CC:DD:EE:01'),    # router (skip)
-        ('192.168.1.5', '84:C5:A6:3A:F7:14'),    # me (skip)
-        ('192.168.1.10', '11:22:33:44:55:66'),
-        ('not-an-ip', '33:33:33:33:33:33'),      # malformed (skip)
+        ('10.0.1.5', '22-22-22-22-22-22'),
+        ('10.0.0.200', '44:44:44:44:44:44'),
+        ('10.0.0.1', 'AA:BB:CC:DD:EE:01'),    # router (skip)
+        ('10.0.0.5', '84:C5:A6:3A:F7:14'),    # me (skip)
+        ('10.0.0.10', '11:22:33:44:55:66'),
+        ('not-an-ip', '33:33:33:33:33:33'),   # malformed (skip)
     ]
     with patch('networking.scanner.get_vendor', return_value='VendorX'), \
+         patch('networking.scanner.resolve_hostnames_batch', return_value={
+             '10.0.0.10': 'phone.lan',
+             '10.0.0.200': 'desktop.lan',
+             '10.0.1.5': '-',
+         }), \
+         patch('networking.scanner.get_hostname', return_value='self-or-gw'), \
          patch.object(s, 'flush_arp'):
         s.devices_appender(scan_data)
 
-    # Router at 0, Me at 1, sorted users next, watched preserved
     assert s.devices[0].type == DeviceType.ROUTER
     assert s.devices[1].type == DeviceType.OWNER
+    # Full 32-bit sort: 10.0.0.10 < 10.0.0.200 < 10.0.1.5 (NOT sorted by last octet!)
     user_ips = [d.ip for d in s.devices[2:]]
-    assert user_ips == ['192.168.1.10', '192.168.1.20', '192.168.1.99']
+    assert user_ips == ['10.0.0.10', '10.0.0.200', '10.0.1.5', '10.0.1.99']
     phone = next(d for d in s.devices if d.mac == '11:22:33:44:55:66')
     assert phone.name == 'Phone'
+    assert phone.hostname == 'phone.lan'
 
 
 def test_parse_linux_neigh_and_proc_arp(tmp_path):
@@ -102,34 +134,50 @@ def test_parse_linux_neigh_and_proc_arp(tmp_path):
     assert s._read_proc_arp(str(arp_file)) == [['192.168.1.25', 'D4:91:0F:33:B2:7C']]
 
 
-def test_arping_cache_uses_neigh_then_proc_fallback():
-    s, _ = _make_scanner()
-    with patch('networking.scanner.terminal', return_value='192.168.1.10 lladdr aa:bb:cc:11:22:33 REACHABLE\n'), \
+def test_arping_cache_merges_snapshots_fresh_and_extra_arp():
+    s, _ = _make_scanner(my_ip='172.16.0.5', router_ip='172.16.0.1', cidr='172.16.0.0/24')
+    s._ping_discovered = {'172.16.0.10': 'AA:BB:CC:00:00:10'}  # survives gc_thresh1 eviction
+    with patch.object(s, '_get_neighbor_entries', return_value=[['172.16.0.20', 'AA:BB:CC:00:00:20']]), \
+         patch('networking.scanner.has_network_privileges', return_value=True), \
+         patch.object(s, '_run_arp_chunks', return_value=[('172.16.0.30', 'aa:bb:cc:00:00:30')]), \
          patch.object(s, 'devices_appender') as mock_append:
         s.arping_cache()
-    mock_append.assert_called_once_with([['192.168.1.10', 'AA:BB:CC:11:22:33']])
 
-    with patch('networking.scanner.terminal', return_value=''), \
-         patch.object(s, '_read_proc_arp', return_value=[['192.168.1.20', '11:22:33:44:55:66']]), \
-         patch.object(s, 'devices_appender') as mock_append:
-        s.arping_cache()
-    mock_append.assert_called_once_with([['192.168.1.20', '11:22:33:44:55:66']])
+    merged = mock_append.call_args[0][0]
+    assert ['172.16.0.10', 'AA:BB:CC:00:00:10'] in merged
+    assert ['172.16.0.20', 'AA:BB:CC:00:00:20'] in merged
+    assert ['172.16.0.30', 'AA:BB:CC:00:00:30'] in merged
 
 
-def test_arp_scan_success_and_permission_error():
-    s, _ = _make_scanner()
-    fake_reply = SimpleNamespace(psrc='192.168.1.42', src='aa:bb:cc:dd:ee:42')
+def test_arp_scan_chunks_merges_neighbors_and_handles_perm_error():
+    s, _ = _make_scanner(my_ip='10.0.0.5', router_ip='10.0.0.1', cidr='10.0.0.0/23')
+    reply_a = SimpleNamespace(psrc='10.0.0.42', src='aa:bb:cc:dd:ee:42')
+    reply_b = SimpleNamespace(psrc='10.0.1.99', src='aa:bb:cc:dd:ee:99')
+    max_vals = []
+    prog_vals = []
+    s.qt_max_progress_signal = max_vals.append
+    s.qt_progress_signal = prog_vals.append
+
     with patch.object(s, 'init'), \
-         patch('networking.scanner.arping', return_value=([(None, fake_reply)], [])), \
+         patch('networking.scanner.arping', side_effect=[([(None, reply_a)], []), ([(None, reply_b)], [])]), \
+         patch.object(s, '_get_neighbor_entries', return_value=[['10.0.0.7', '11:22:33:44:55:07']]), \
          patch.object(s, 'devices_appender') as mock_append:
         s.arp_scan()
-    mock_append.assert_called_once_with([('192.168.1.42', 'aa:bb:cc:dd:ee:42')])
 
+    assert max_vals == [2]
+    assert prog_vals == [1, 2]
+    merged = mock_append.call_args[0][0]
+    assert ['10.0.0.7', '11:22:33:44:55:07'] in merged
+    assert ['10.0.0.42', 'AA:BB:CC:DD:EE:42'] in merged
+    assert ['10.0.1.99', 'AA:BB:CC:DD:EE:99'] in merged
+
+    # Permission error still returns neighbor cache entries
     with patch.object(s, 'init'), \
          patch('networking.scanner.arping', side_effect=PermissionError('CAP_NET_RAW missing')), \
+         patch.object(s, '_get_neighbor_entries', return_value=[['10.0.0.8', '11:22:33:44:55:08']]), \
          patch.object(s, 'devices_appender') as mock_append:
         s.arp_scan()
-    mock_append.assert_called_once_with([])
+    assert mock_append.call_args[0][0] == [['10.0.0.8', '11:22:33:44:55:08']]
 
 
 def test_arp_scan_null_iface():
@@ -141,19 +189,29 @@ def test_arp_scan_null_iface():
     mock_append.assert_called_once_with([])
 
 
-def test_ping_scan_and_progress():
-    s, _ = _make_scanner()
-    s.device_count = 5
-    s.max_threads = 2
+def test_ping_scan_full_subnet_and_snapshots():
+    s, _ = _make_scanner(my_ip='10.0.0.5', router_ip='10.0.0.1', cidr='10.0.0.0/24')
+    s.max_threads = 32
     progress_updates = []
+    max_updates = []
     s.qt_progress_signal = progress_updates.append
+    s.qt_max_progress_signal = max_updates.append
+
+    snap_counter = {'n': 0}
+
+    def fake_neighbors():
+        snap_counter['n'] += 1
+        return [[f'10.0.0.{10 + snap_counter["n"]}', f'AA:BB:CC:00:00:{10 + snap_counter["n"]:02X}']]
 
     with patch.object(s, 'init'), \
-         patch('networking.scanner.terminal', return_value=None) as mock_term:
+         patch('networking.scanner.terminal', return_value=None) as mock_term, \
+         patch.object(s, '_get_neighbor_entries', side_effect=fake_neighbors):
         assert s.ping_scan() is True
 
-    assert mock_term.call_count == 4  # .1 .. .4
-    assert progress_updates[-1] == 4
+    assert mock_term.call_count == 253  # full /24 minus self, NOT truncated at 25
+    assert max_updates == [253]
+    assert progress_updates[-1] == 253
+    assert len(s._ping_discovered) >= 1
 
 
 def test_flush_arp_linux_and_fallback():

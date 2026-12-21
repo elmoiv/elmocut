@@ -51,7 +51,7 @@ OLD_SETTINGS_PATH = path.join(OLD_DOCUMENTS_PATH, 'elmocut.json')
 SETTINGS_PATH = path.join(DOCUMENTS_PATH, 'elmocut.json')
 LOCK_FILE_PATH = path.join(DOCUMENTS_PATH, 'elmocut.lock')
 
-TABLE_HEADER_LABELS = ['IP Address', 'MAC Address', 'Vendor', 'Type', 'Nickname']
+TABLE_HEADER_LABELS = ['IP Address', 'MAC Address', 'Vendor', 'Type', 'Hostname', 'Nickname']
 
 NPCAP_URL = 'https://nmap.org/npcap/dist/npcap-1.50.exe'
 
@@ -64,6 +64,7 @@ DUMMY_ROUTER = Device(
     mac=GLOBAL_MAC,
     vendor='NONE',
     dtype=DeviceType.ROUTER,
+    hostname='-',
     name='-',
     admin=True
 )
@@ -77,7 +78,7 @@ SETTINGS_KEYS = [
     'killed', 'autoupdate', 'threads', 'iface', 'nicknames', 'ip_forwarding'
 ]
 
-SETTINGS_VALS = [True, 25, False, True, False, [], True, 12, '', {}, False]
+SETTINGS_VALS = [True, 255, False, True, False, [], True, 32, '', {}, False]
 
 # Terminal commands
 if IS_WINDOWS:

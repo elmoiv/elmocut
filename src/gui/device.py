@@ -1,11 +1,11 @@
 from datetime import datetime
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QMainWindow, QTableWidgetItem
 from PyQt6.QtGui import QPalette, QColor
 
 from networking.nicknames import Nicknames
 from networking.diverter import ElmoDivert
-from tools.qtools import MsgType
+from tools.qtools import MsgType, clickable, copy_to_clipboard, install_table_copy
 from ui.ui_device import Ui_MainWindow
 from models.device import Device
 
@@ -31,6 +31,15 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         self.tableUrlWatch.verticalHeader().setVisible(False)
         self.tableUrlWatch.setHorizontalHeaderLabels(["Timestamp", "Protocol", "Hostname"])
         self.tableUrlWatch.horizontalHeader().setStretchLastSection(True)
+        self.tableUrlWatch.cellClicked.connect(self.copy_url_cell)
+        install_table_copy(self.tableUrlWatch)
+
+        self.lblIP.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.lblMAC.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.lblIP.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lblMAC.setCursor(Qt.CursorShape.PointingHandCursor)
+        clickable(self.lblIP).connect(lambda: copy_to_clipboard(self.lblIP.text()))
+        clickable(self.lblMAC).connect(lambda: copy_to_clipboard(self.lblMAC.text()))
 
         self.btnChange.clicked.connect(self.changeName)
         self.btnReset.clicked.connect(self.resetName)
@@ -129,6 +138,11 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         if self.tableUrlWatch.rowCount() > 2000:
             self.tableUrlWatch.removeRow(2000)
 
+    def copy_url_cell(self, row, column):
+        item = self.tableUrlWatch.item(row, column)
+        if item is not None:
+            copy_to_clipboard(item.text())
+
     def stop_watching(self):
         self.btnStopWatch.setEnabled(False)
         if self.device and self.device.mac in self.elmocut.watched_devices:
@@ -138,7 +152,13 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
             self.elmocut.showDevices()
 
     def load(self, device, current_row):
-        self.setWindowTitle(f'elmoCut - {device.name or device.ip} ({device.ip})')
+        if device.name and device.name != '-':
+            display = device.name
+        elif getattr(device, 'hostname', '-') not in ('', '-'):
+            display = device.hostname
+        else:
+            display = device.ip
+        self.setWindowTitle(f'elmoCut - {display} ({device.ip})')
         self.lblIP.setText(device.ip)
         self.lblMAC.setText(device.mac)
         if device.name != '-':

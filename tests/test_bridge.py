@@ -14,6 +14,7 @@ def test_scan_thread_easy_and_hard(qapp):
     st.scan_type = 0
     st.run()
     scanner.arp_scan.assert_called_once()
+    assert scanner.qt_max_progress_signal is not None
     assert finished == [True]
 
     st.scan_type = 1

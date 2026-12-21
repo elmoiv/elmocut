@@ -151,6 +151,23 @@ def test_process_packet_dns_https_http():
     ]
 
 
+def test_process_packet_reassembles_split_tls_client_hello_and_dedups():
+    captured = []
+    d = _make_divert(callback=lambda h, p: captured.append((h, p)))
+
+    hello = _build_tls_client_hello('iphone.example.com')
+    part1, part2 = hello[:45], hello[45:]
+    pkt1 = IP(src='192.168.1.20', dst='1.2.3.4') / TCP(sport=55555, dport=443) / Raw(load=part1)
+    pkt2 = IP(src='192.168.1.20', dst='1.2.3.4') / TCP(sport=55555, dport=443) / Raw(load=part2)
+
+    d._process_packet(pkt1)
+    d._process_packet(pkt2)
+    # Twin forwarded packet within 1s is deduplicated
+    d._process_packet(IP(src='192.168.1.20', dst='1.2.3.4') / TCP(sport=55556, dport=443) / Raw(load=hello))
+
+    assert captured == [('iphone.example.com', 'HTTPS')]
+
+
 def test_start_and_stop_restores_arp_and_signals_callback():
     events = []
     d = _make_divert(callback=lambda h, p: events.append((h, p)))
@@ -159,12 +176,19 @@ def test_start_and_stop_restores_arp_and_signals_callback():
     def fake_sendp(pkt, iface=None, verbose=0):
         restore_packets.append(pkt)
 
-    def fake_sniff(**kwargs):
-        time.sleep(0.05)
+    class FakeAsyncSniffer:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
 
     with patch.object(ElmoDivert, 'is_ip_forwarding_enabled', return_value=True), \
          patch('networking.diverter.sendp', side_effect=fake_sendp), \
-         patch('networking.diverter.sniff', side_effect=fake_sniff):
+         patch('networking.diverter.AsyncSniffer', FakeAsyncSniffer):
         d.start()
         assert d.is_running() is True
         time.sleep(0.1)

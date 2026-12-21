@@ -4,11 +4,15 @@ class Device:
         self.mac = kwargs['mac']
         self.vendor = kwargs['vendor']
         self.type = kwargs['dtype']
+        self.hostname = kwargs.get('hostname', '-')
         self.name = kwargs['name']
         self.admin = kwargs['admin']
 
     def __str__(self):
-        return f"Device(name={self.name}, ip={self.ip}, mac={self.mac})"
+        return (
+            f"Device(name={self.name}, hostname={self.hostname}, "
+            f"ip={self.ip}, mac={self.mac})"
+        )
 
     def __repr__(self):
         return self.__str__()

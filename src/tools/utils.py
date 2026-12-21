@@ -1,11 +1,15 @@
+from concurrent.futures import ThreadPoolExecutor
+import ipaddress
 import os
 import re
 import shlex
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import webbrowser
-from socket import create_connection, socket
+from socket import create_connection
 from subprocess import check_output, CalledProcessError
 from threading import Thread
 
@@ -314,6 +318,311 @@ def _parse_proc_arp_mac(router_ip, iface_name=None, arp_path='/proc/net/arp'):
         if _MAC_RE.match(mac) and mac != _ZERO_MAC:
             return mac
     return None
+
+
+def _parse_ip_addr_cidr_output(output):
+    """Parse `ip -4 -o addr show` output into [(iface_name, ip, prefixlen), ...]."""
+    entries = []
+    if not output:
+        return entries
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        iface_name = parts[1].rstrip(':').split('@')[0]
+        if 'inet' in parts:
+            idx = parts.index('inet')
+            if idx + 1 < len(parts):
+                cidr = parts[idx + 1]
+                if '/' in cidr:
+                    ip, prefix_str = cidr.split('/', 1)
+                    try:
+                        prefixlen = int(prefix_str)
+                    except ValueError:
+                        continue
+                else:
+                    ip, prefixlen = cidr, 24
+                if _is_valid_ipv4(ip) and 0 <= prefixlen <= 32:
+                    entries.append((iface_name, ip, prefixlen))
+    return entries
+
+
+def get_network_cidr(iface_name):
+    """
+    Detect the IPv4 subnet (e.g. 10.0.0.0/24, 172.16.4.0/22, 192.168.178.0/24)
+    for the given interface.
+    """
+    if not iface_name or iface_name == 'NULL':
+        return None
+
+    if IS_WINDOWS:
+        response = terminal(f'netsh interface ip show address "{iface_name}"', quiet=True)
+        if response:
+            ip_match = re.search(r'IP Address:\s*(\d+\.\d+\.\d+\.\d+)', response, re.I)
+            mask_match = re.search(r'Subnet Prefix:\s*(\d+\.\d+\.\d+\.\d+/\d+)', response, re.I)
+            if mask_match:
+                try:
+                    return ipaddress.IPv4Network(mask_match.group(1), strict=False)
+                except ValueError:
+                    pass
+            netmask_match = re.search(r'mask\s+(\d+\.\d+\.\d+\.\d+)', response, re.I)
+            if ip_match and netmask_match:
+                try:
+                    return ipaddress.IPv4Network(
+                        f'{ip_match.group(1)}/{netmask_match.group(1)}', strict=False
+                    )
+                except ValueError:
+                    pass
+            if ip_match:
+                ip = ip_match.group(1)
+                if not ip.startswith('127.') and ip != '0.0.0.0':
+                    return ipaddress.IPv4Network(f'{ip}/24', strict=False)
+        return None
+
+    ip_cmd = _find_cmd('ip')
+    response = terminal(
+        f'{shlex.quote(ip_cmd)} -4 -o addr show dev {shlex.quote(iface_name)}',
+        quiet=True
+    )
+    for _name, ip, prefixlen in _parse_ip_addr_cidr_output(response):
+        if not ip.startswith('127.') and ip != '0.0.0.0':
+            try:
+                return ipaddress.IPv4Interface(f'{ip}/{prefixlen}').network
+            except ValueError:
+                pass
+
+    # Fallback: connected kernel route
+    route_out = terminal(
+        f'{shlex.quote(ip_cmd)} -4 route show dev {shlex.quote(iface_name)} proto kernel scope link',
+        quiet=True
+    )
+    if route_out:
+        for line in route_out.splitlines():
+            parts = line.split()
+            if parts and '/' in parts[0]:
+                try:
+                    net = ipaddress.IPv4Network(parts[0], strict=False)
+                    if not net.is_loopback:
+                        return net
+                except ValueError:
+                    continue
+
+    # Fallback: assume /24 around interface IP
+    my_ip = get_my_ip(iface_name)
+    if _is_valid_ipv4(my_ip) and not my_ip.startswith('127.') and my_ip != '0.0.0.0':
+        return ipaddress.IPv4Network(f'{my_ip}/24', strict=False)
+
+    return None
+
+
+def get_scan_networks(network, my_ip, router_ip=None):
+    """
+    Return the list of IPv4Network ranges to actively scan.
+    - For /20 or smaller (<= 4094 hosts, e.g. /30../24../22../20): scan the whole network.
+    - For huge networks (< /20, e.g. 10.0.0.0/8 or 172.16.0.0/16): scan the /24 containing
+      my_ip plus (if different and inside network) the /24 containing router_ip.
+    """
+    if network is None:
+        return []
+    if isinstance(network, str):
+        try:
+            network = ipaddress.IPv4Network(network, strict=False)
+        except ValueError:
+            return []
+
+    if network.prefixlen >= 20:
+        return [network]
+
+    targets = []
+    if my_ip and _is_valid_ipv4(my_ip) and not my_ip.startswith('127.'):
+        try:
+            my_addr = ipaddress.IPv4Address(my_ip)
+            if my_addr in network:
+                targets.append(ipaddress.IPv4Network(f'{my_ip}/24', strict=False))
+        except ValueError:
+            pass
+
+    if router_ip and _is_valid_ipv4(router_ip) and router_ip != '0.0.0.0':
+        try:
+            gw_addr = ipaddress.IPv4Address(router_ip)
+            if gw_addr in network:
+                gw_net = ipaddress.IPv4Network(f'{router_ip}/24', strict=False)
+                if gw_net not in targets:
+                    targets.append(gw_net)
+        except ValueError:
+            pass
+
+    if not targets:
+        first_24 = next(network.subnets(new_prefix=24), None)
+        if first_24 is not None:
+            targets.append(first_24)
+
+    return targets
+
+
+def _parse_netbios_nbstat_response(data):
+    """Extract the first unique <00> workstation name from a NetBIOS NBSTAT UDP/137 reply."""
+    try:
+        if not data or len(data) < 57:
+            return None
+        # Header (12 bytes) + encoded question name (length byte + 32 bytes + null) + type/class (4) + TTL (4) + rdlength (2)
+        pos = 12
+        qlen = data[pos]
+        pos += 1 + qlen + 1
+        # Question type (2), class (2), TTL (4), data length (2)
+        pos += 10
+        if pos >= len(data):
+            return None
+        num_names = data[pos]
+        pos += 1
+        for _ in range(num_names):
+            if pos + 18 > len(data):
+                break
+            raw_name = data[pos:pos + 15]
+            suffix = data[pos + 15]
+            flags = struct.unpack('!H', data[pos + 16:pos + 18])[0]
+            pos += 18
+            # Unique (group bit 0x8000 clear) and Workstation Service (0x00)
+            if suffix == 0x00 and not (flags & 0x8000):
+                name = raw_name.decode('ascii', errors='ignore').strip()
+                if name:
+                    return name
+    except Exception:
+        pass
+    return None
+
+
+def resolve_netbios_name(ip, timeout=0.4):
+    """Send a pure-Python NetBIOS NBSTAT query over UDP/137 to resolve Windows/Samba hostnames."""
+    if not _is_valid_ipv4(ip) or ip == '0.0.0.0':
+        return None
+    # Standard NBSTAT query for wildcard name '*' (CKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA)
+    query = (
+        b'\x13\x37'      # Transaction ID
+        b'\x00\x00'      # Flags
+        b'\x00\x01'      # Questions: 1
+        b'\x00\x00'      # Answer RRs
+        b'\x00\x00'      # Authority RRs
+        b'\x00\x00'      # Additional RRs
+        b'\x20'          # Name length: 32
+        b'CKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+        b'\x00'          # Terminator
+        b'\x00\x21'      # Type: NBSTAT
+        b'\x00\x01'      # Class: IN
+    )
+    sock = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(timeout)
+        sock.sendto(query, (ip, 137))
+        data, _addr = sock.recvfrom(1024)
+        return _parse_netbios_nbstat_response(data)
+    except OSError:
+        return None
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
+def get_hostname(ip, is_self=False, dhcp_hostnames=None, mac=None):
+    """
+    Resolve a device's hostname via multiple sources:
+    1. Reverse DNS (PTR)
+    2. Local hostname for self
+    3. DHCP sniffer cache (by MAC)
+    4. avahi-resolve (mDNS) if available on Linux
+    5. Pure-Python NetBIOS NBSTAT (UDP/137)
+    Returns '-' when no hostname can be determined.
+    """
+    if not ip or ip == '0.0.0.0' or not _is_valid_ipv4(ip):
+        if is_self:
+            try:
+                return socket.gethostname() or '-'
+            except Exception:
+                return '-'
+        return '-'
+
+    # 1. Reverse DNS
+    try:
+        host = socket.gethostbyaddr(ip)[0].strip().rstrip('.')
+        if host and host != ip:
+            return host
+    except Exception:
+        pass
+
+    # 2. Local machine hostname
+    if is_self:
+        try:
+            local = socket.gethostname().strip()
+            if local:
+                return local
+        except Exception:
+            pass
+
+    # 3. DHCP sniffer cache
+    if dhcp_hostnames and mac:
+        norm_mac = good_mac(mac)
+        dhcp_name = dhcp_hostnames.get(norm_mac)
+        if dhcp_name:
+            return str(dhcp_name).strip() or '-'
+
+    # 4. mDNS via avahi-resolve (Linux)
+    if IS_LINUX:
+        avahi = shutil.which('avahi-resolve')
+        if avahi:
+            try:
+                res = subprocess.run(
+                    [avahi, '-a', ip],
+                    capture_output=True, text=True, timeout=0.5, check=False
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    parts = res.stdout.strip().split()
+                    if len(parts) >= 2:
+                        mdns_name = parts[-1].rstrip('.')
+                        if mdns_name and mdns_name != ip:
+                            return mdns_name
+            except Exception:
+                pass
+
+    # 5. NetBIOS NBSTAT (UDP/137)
+    nb_name = resolve_netbios_name(ip, timeout=0.4)
+    if nb_name:
+        return nb_name
+
+    return '-'
+
+
+def resolve_hostnames_batch(ip_mac_pairs, max_workers=16, dhcp_hostnames=None):
+    """
+    Resolve hostnames for multiple (ip, mac) pairs concurrently.
+    Returns dict mapping ip -> hostname (or '-').
+    """
+    if not ip_mac_pairs:
+        return {}
+
+    unique_pairs = []
+    seen = set()
+    for ip, mac in ip_mac_pairs:
+        if ip and ip not in seen:
+            seen.add(ip)
+            unique_pairs.append((ip, mac))
+
+    workers = max(1, min(max_workers, len(unique_pairs)))
+    results = {}
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = {
+            executor.submit(get_hostname, ip, False, dhcp_hostnames, mac): ip
+            for ip, mac in unique_pairs
+        }
+        for future, ip in futures.items():
+            try:
+                results[ip] = future.result() or '-'
+            except Exception:
+                results[ip] = '-'
+    return results
 
 
 def get_my_ip(iface_name):

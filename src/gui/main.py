@@ -22,6 +22,7 @@ from networking.diverter import ElmoDivert
 from tools.qtools import (
     colored_item,
     copy_to_clipboard,
+    install_table_copy,
     load_dark_stylesheet,
     MsgType,
     Buttons,
@@ -86,6 +87,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.scan_thread = ScanThread()
         self.scan_thread.thread_finished.connect(self.ScanThread_Reciever)
         self.scan_thread.progress.connect(self.pgbar.setValue)
+        self.scan_thread.progress_max.connect(self.pgbar.setMaximum)
 
         self.update_thread = UpdateThread()
         self.update_thread.thread_finished.connect(self.UpdateThread_Reciever)
@@ -124,7 +126,13 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.tableScan.setColumnCount(len(TABLE_HEADER_LABELS))
         self.tableScan.verticalHeader().setVisible(False)
         self.tableScan.setHorizontalHeaderLabels(TABLE_HEADER_LABELS)
+        self.tableScan.horizontalHeader().setMinimumSectionSize(100)
+        self.tableScan.horizontalHeader().setDefaultSectionSize(135)
         self.tableScan.setShowGrid(False)
+        install_table_copy(
+            self.tableScan,
+            on_copied=lambda text: self.lblcenter.setText(text if len(text) <= 20 else text[:20] + '...')
+        )
 
         '''
            System tray icon and its tray menu
@@ -629,8 +637,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         )
 
         self.pgbar.setVisible(True)
-        self.pgbar.setMaximum(max(1, self.scanner.device_count))
-        self.pgbar.setValue(self.scanner.device_count * (not scan_type))
+        self.pgbar.setMaximum(max(1, len(self.scanner.ips) or self.scanner.device_count))
+        self.pgbar.setValue(0)
 
         self.scan_thread.scanner = self.scanner
         self.scan_thread.scan_type = scan_type
