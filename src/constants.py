@@ -51,7 +51,7 @@ OLD_SETTINGS_PATH = path.join(OLD_DOCUMENTS_PATH, 'elmocut.json')
 SETTINGS_PATH = path.join(DOCUMENTS_PATH, 'elmocut.json')
 LOCK_FILE_PATH = path.join(DOCUMENTS_PATH, 'elmocut.lock')
 
-TABLE_HEADER_LABELS = ['IP Address', 'IPv6 Address', 'MAC Address', 'Vendor', 'Type', 'Hostname', 'Nickname']
+TABLE_HEADER_LABELS = ['IP Address', 'IPv6 Address', 'MAC Address', 'Vendor', 'Type', 'Hostname / Nickname']
 
 NPCAP_URL = 'https://nmap.org/npcap/dist/npcap-1.50.exe'
 
@@ -77,11 +77,10 @@ HKEY_AUTOSTART_PATH = 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run'
 
 SETTINGS_KEYS = [
     'dark', 'count', 'autostart', 'minimized', 'remember',
-    'killed', 'autoupdate', 'threads', 'iface', 'nicknames', 'ip_forwarding',
-    'hide_dns_suffix',
+    'killed', 'autoupdate', 'threads', 'iface', 'nicknames', 'ip_forwarding'
 ]
 
-SETTINGS_VALS = [True, 255, False, True, False, [], True, 32, '', {}, False, True]
+SETTINGS_VALS = [True, 255, False, True, False, [], True, 32, '', {}, False]
 
 # Terminal commands
 if IS_WINDOWS:

@@ -160,7 +160,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
         # Live device search bar placed cleanly above the scan table
         self.txtSearch = QLineEdit(parent=self.centralwidget)
-        self.txtSearch.setPlaceholderText("Filter devices (IPv4, IPv6, MAC, Vendor, Type, Hostname, Nickname)...")
+        self.txtSearch.setPlaceholderText("Filter devices (IPv4, IPv6, MAC, Vendor, Type, Hostname / Nickname)...")
         self.txtSearch.setClearButtonEnabled(True)
         self.txtSearch.textChanged.connect(self.filterDevices)
 
@@ -475,27 +475,12 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
     def resizeEvent(self, event=True):
         """
-        Auto resize visible table widget columns dynamically
+        Auto resize table widget columns dynamically
         """
         label_count = len(TABLE_HEADER_LABELS)
-        visible_cols = [i for i in range(label_count) if not self.tableScan.isColumnHidden(i)]
-        if not visible_cols:
-            return
-        col_width = self.tableScan.width() // len(visible_cols)
-        for i in visible_cols:
+        col_width = self.tableScan.width() // label_count
+        for i in range(label_count):
             self.tableScan.setColumnWidth(i, col_width)
-
-    def _update_nickname_column_visibility(self):
-        """Hide the Nickname column unless at least one device has a nickname set."""
-        nick_col = TABLE_HEADER_LABELS.index('Nickname')
-        has_nickname = any(
-            getattr(d, 'name', '-') not in ('', '-', None)
-            for d in self.scanner.devices
-        )
-        was_hidden = self.tableScan.isColumnHidden(nick_col)
-        self.tableScan.setColumnHidden(nick_col, not has_nickname)
-        if was_hidden != (not has_nickname):
-            self.resizeEvent()
 
     def closeEvent(self, event):
         """
@@ -560,16 +545,28 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         suffixes = collect_lan_suffixes(self.scanner.devices, router_hostname=router_host)
         return format_hostname(hostname, hide_suffix=self.hide_dns_suffix, extra_suffixes=suffixes)
 
+    def _row_values(self, device):
+        """Return the 6 display cell values for a device (Nickname overrides Hostname)."""
+        nickname = getattr(device, 'name', '-')
+        if nickname not in ('', '-', None):
+            host_or_nick = str(nickname)
+        else:
+            host_or_nick = self.display_hostname(getattr(device, 'hostname', '-'))
+        return [
+            str(device.ip),
+            str(getattr(device, 'ipv6', '-')),
+            str(device.mac),
+            str(device.vendor),
+            str(device.type),
+            host_or_nick,
+        ]
+
     def cellClicked(self, row, column):
         """
         Copy selected cell data to clipboard
         """
         device = self.current_index()
-        props = device.to_dict()
-        props.pop('admin', None)
-        if 'hostname' in props:
-            props['hostname'] = self.display_hostname(props['hostname'])
-        values = list(props.values())
+        values = self._row_values(device)
         if column < 0 or column >= len(values):
             return
 
@@ -638,12 +635,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         else:
             colors = []
 
-        props = device.to_dict()
-        del props['admin']
-        if 'hostname' in props:
-            props['hostname'] = self.display_hostname(props['hostname'])
-
-        for column, prop in enumerate(props.values()):
+        for column, prop in enumerate(self._row_values(device)):
             self.fillTableCell(row, column, prop, colors)
 
     def showDevices(self):
@@ -657,8 +649,6 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         for row, device in enumerate(self.scanner.devices):
             print(f'>> {device}')
             self.fillTableRow(row, device)
-
-        self._update_nickname_column_visibility()
 
         device_count = max(0, len(self.scanner.devices) - 2)
         status = f'{device_count} devices ({len(self.killer.killed)} killed)'

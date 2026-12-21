@@ -549,7 +549,6 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
     def instantApplyChanges(self, name):
         self.device.name = name
         self.elmocut.fillTableRow(self.current_row, self.device)
-        self.elmocut._update_nickname_column_visibility()
         self.close()
 
     def showEvent(self, event):

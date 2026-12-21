@@ -63,8 +63,8 @@ def test_show_devices_colors_and_clamped_counts(qapp, isolate_settings):
     win.showDevices()
 
     assert win.tableScan.rowCount() == 4
-    assert win.tableScan.columnCount() == 7
-    assert 7 * win.tableScan.horizontalHeader().minimumSectionSize() <= win.minimumWidth()
+    assert win.tableScan.columnCount() == 6
+    assert 6 * win.tableScan.horizontalHeader().minimumSectionSize() <= win.minimumWidth()
     assert win.lblright.text() == '2 devices (1 killed)'
     assert win.tableScan.item(0, 1).text() == '2a02::1'
     assert win.tableScan.item(1, 1).text() == '2a02::5'
@@ -73,7 +73,7 @@ def test_show_devices_colors_and_clamped_counts(qapp, isolate_settings):
     assert win.tableScan.item(0, 5).text() == 'fritz.box'
     assert win.tableScan.item(1, 5).text() == 'parrot'
     assert win.tableScan.item(2, 5).text() == 'my-desktop'
-    assert win.tableScan.item(3, 5).text() == 'livingroom-tv'
+    assert win.tableScan.item(3, 5).text() == 'TV'  # Nickname overrides hostname livingroom-tv
     # Turning off hide_dns_suffix restores full hostname
     win.hide_dns_suffix = False
     win.showDevices()
@@ -175,16 +175,18 @@ def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings)
     assert dev_win.lblMAC.text() == devices[2].mac
     assert 'my-desktop' in dev_win.windowTitle()
 
-    # Change nickname
+    # Change nickname -> overrides Hostname / Nickname column in table
     dev_win.txtNickname.setText('GamingPC')
     dev_win.changeName()
     assert Nicknames().get_name(devices[2].mac) == 'GamingPC'
     assert devices[2].name == 'GamingPC'
+    assert win.tableScan.item(2, 5).text() == 'GamingPC'
 
-    # Reset nickname
+    # Reset nickname -> reverts Hostname / Nickname column back to formatted hostname
     dev_win.resetName()
     assert Nicknames().get_name(devices[2].mac) == '-'
     assert devices[2].name == '-'
+    assert win.tableScan.item(2, 5).text() == 'my-desktop'
 
     # Emit URL callback from a background worker thread (must safely update table on GUI thread)
     dev_win.btnStartWatch.setEnabled(False)
@@ -347,7 +349,7 @@ def test_main_window_live_device_filter(qapp, isolate_settings):
     assert win.tableScan.isRowHidden(2) is False
     assert win.tableScan.isRowHidden(0) is True
 
-    win.txtSearch.setText('livingroom')
+    win.txtSearch.setText('TV')
     assert win.tableScan.isRowHidden(3) is False
     assert win.tableScan.isRowHidden(2) is True
 
