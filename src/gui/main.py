@@ -83,6 +83,7 @@ def force_close():
 
 class ElmoCut(QMainWindow, Ui_MainWindow):
     device_discovered = pyqtSignal(object, bool)
+    activate_requested = pyqtSignal()
 
     def __init__(self):
         super().__init__()
@@ -130,6 +131,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.update_thread.thread_finished.connect(self.UpdateThread_Reciever)
 
         self.device_discovered.connect(self._on_device_discovered)
+        self.activate_requested.connect(self.trayShowClicked)
 
         # Initialize other sub-windows
         self.settings_window = Settings(self, self.icon)
@@ -302,9 +304,9 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
     def trayShowClicked(self):
         self.show()
         # Restore window state if was minimized before hidden
-        self.setWindowState(Qt.WindowState.WindowNoState)
-        self.activateWindow()
+        self.setWindowState((self.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive)
         self.raise_()
+        self.activateWindow()
 
     def tray_clicked(self, event):
         """

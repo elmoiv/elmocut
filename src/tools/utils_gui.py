@@ -1,6 +1,7 @@
 from json import dump, load, JSONDecodeError
 import os
 from os import path, makedirs, rename, replace as os_replace
+import socket
 import subprocess
 import sys
 import threading
@@ -19,6 +20,8 @@ else:
 _settings_lock = threading.RLock()
 _instance_lock_fd = None
 _win_mutex_handle = None
+_ipc_server_sock = None
+_ipc_stop_event = threading.Event()
 
 # Linux capability bit indices (include/uapi/linux/capability.h)
 _CAP_NET_ADMIN = 12
@@ -157,9 +160,93 @@ def duplicate_elmocut(wait_for_release=False):
             return False
 
 
+def _ipc_port_file():
+    return path.join(DOCUMENTS_PATH, 'elmocut.port')
+
+
+def start_instance_ipc_server(on_activate):
+    """Listen on loopback for SHOW commands from secondary launches."""
+    global _ipc_server_sock
+    stop_instance_ipc_server()
+    _ensure_dir(DOCUMENTS_PATH)
+    try:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(4)
+        srv.settimeout(0.5)
+        port = srv.getsockname()[1]
+        with open(_ipc_port_file(), 'w', encoding='utf-8') as f:
+            f.write(str(port))
+        _fix_ownership(_ipc_port_file())
+        _ipc_server_sock = srv
+        _ipc_stop_event.clear()
+
+        def _accept_loop():
+            while not _ipc_stop_event.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                try:
+                    conn.settimeout(0.5)
+                    data = conn.recv(32)
+                    if b'SHOW' in data and callable(on_activate):
+                        on_activate()
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+
+        threading.Thread(target=_accept_loop, daemon=True).start()
+        return port
+    except Exception as e:
+        print(f'[IPC] Could not start single-instance server: {e}')
+        return None
+
+
+def stop_instance_ipc_server():
+    """Stop the loopback single-instance IPC server and clean up its port file."""
+    global _ipc_server_sock
+    _ipc_stop_event.set()
+    if _ipc_server_sock is not None:
+        try:
+            _ipc_server_sock.close()
+        except OSError:
+            pass
+        _ipc_server_sock = None
+    try:
+        port_file = _ipc_port_file()
+        if path.exists(port_file):
+            os.remove(port_file)
+    except OSError:
+        pass
+
+
+def notify_existing_instance(timeout=0.5):
+    """Ask an already-running elmoCut instance to show and raise its window."""
+    try:
+        with open(_ipc_port_file(), 'r', encoding='utf-8') as f:
+            port = int(f.read().strip())
+    except (OSError, ValueError):
+        return False
+
+    try:
+        with socket.create_connection(('127.0.0.1', port), timeout=timeout) as sock:
+            sock.sendall(b'SHOW\n')
+        return True
+    except OSError:
+        return False
+
+
 def release_instance_lock():
     """Release the single-instance lock (Named Mutex on Windows, flock on Linux)."""
     global _instance_lock_fd, _win_mutex_handle
+    stop_instance_ipc_server()
     if IS_WINDOWS:
         if _win_mutex_handle is not None:
             try:

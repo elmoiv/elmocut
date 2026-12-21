@@ -16,9 +16,11 @@ from tools.utils_gui import (
     duplicate_elmocut,
     has_network_privileges,
     migrate_settings_file,
+    notify_existing_instance,
     npcap_exists,
     release_instance_lock,
     repair_settings,
+    start_instance_ipc_server,
 )
 from tools.qtools import msg_box, Buttons, MsgIcon
 
@@ -51,10 +53,11 @@ def main(argv=None):
             goto(NPCAP_URL)
         return 1
 
-    # Check if another elmoCut process is running
+    # Check if another elmoCut process is running -> bring it to foreground
     if duplicate_elmocut(wait_for_release=is_restarting):
         if not is_restarting:
-            msg_box('elmoCut', 'elmoCut is already running!', MsgIcon.WARN, icon)
+            if not notify_existing_instance():
+                msg_box('elmoCut', 'elmoCut is already running!', MsgIcon.WARN, icon)
         return 0
 
     # Linux: verify root or CAP_NET_RAW + CAP_NET_ADMIN capabilities
@@ -78,6 +81,7 @@ def main(argv=None):
         migrate_settings_file()
         repair_settings()
         gui = ElmoCut()
+        start_instance_ipc_server(gui.activate_requested.emit)
 
         # Graceful Ctrl+C shutdown: restore ARP/NDP caches and release lock
         def _handle_sigint(_signum, _frame):

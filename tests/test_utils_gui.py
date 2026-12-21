@@ -210,3 +210,14 @@ def test_restart_gui_app_spawns_and_releases_lock(isolate_settings):
     assert args[0].count('--restarting') == 1
     assert kwargs.get('start_new_session') is True
     mock_exit.assert_called_once_with(0)
+
+
+def test_single_instance_ipc_activates_existing_window(isolate_settings):
+    activated = threading.Event()
+    port = ug.start_instance_ipc_server(activated.set)
+    assert isinstance(port, int) and port > 0
+    assert ug.notify_existing_instance(timeout=1.0) is True
+    assert activated.wait(timeout=1.0) is True
+
+    ug.stop_instance_ipc_server()
+    assert ug.notify_existing_instance(timeout=0.2) is False
