@@ -199,6 +199,12 @@ def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings)
     assert dev_win.tableUrlWatch.item(0, 2).text() == 'example.com'
     assert dev_win.tableUrlWatch.item(1, 1).text() == 'HTTPS (IPv6)'
     assert dev_win.tableUrlWatch.item(1, 2).text() == 'kernel.org'
+    # Distinct colors per protocol type
+    dns_color = dev_win.tableUrlWatch.item(0, 1).foreground().color()
+    https_color = dev_win.tableUrlWatch.item(1, 1).foreground().color()
+    http_color = dev_win._protocol_color('HTTP (IPv4)')
+    dot_color = dev_win._protocol_color('DoT (IPv6)')
+    assert len({dns_color.name(), https_color.name(), http_color.name(), dot_color.name()}) == 4
     assert dev_win.btnStopWatch.isEnabled() is False
     assert dev_win.btnStartWatch.isEnabled() is True
 

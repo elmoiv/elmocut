@@ -210,11 +210,15 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
 
     def _protocol_color(self, proto_str: str):
         is_dark = bool(self.elmocut.styleSheet())
-        if 'IPv6' in proto_str:
-            return QColor('#64d2ff' if is_dark else '#0055aa')
-        if 'IPv4' in proto_str:
-            return QColor('#7ee787' if is_dark else '#117733')
-        return None
+        if proto_str.startswith('HTTPS'):
+            return QColor('#3fb950' if is_dark else '#1a7f37')
+        if proto_str.startswith('HTTP'):
+            return QColor('#ffa657' if is_dark else '#bc4c00')
+        if proto_str.startswith('DNS'):
+            return QColor('#58a6ff' if is_dark else '#0969da')
+        if proto_str.startswith('DoT'):
+            return QColor('#bc8cff' if is_dark else '#6f42c1')
+        return QColor('#8b949e' if is_dark else '#57606a')
 
     def _handle_device_watched(self, hostname, protocol):
         """
@@ -237,6 +241,12 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         color = self._protocol_color(proto_str)
         if color is not None:
             proto_item.setForeground(color)
+            bg = QColor(color)
+            bg.setAlpha(38)
+            proto_item.setBackground(bg)
+            font = proto_item.font()
+            font.setBold(True)
+            proto_item.setFont(font)
         self.tableUrlWatch.setItem(0, 1, proto_item)
         self.tableUrlWatch.setItem(0, 2, QTableWidgetItem(host_str))
 
