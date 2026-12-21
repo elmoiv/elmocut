@@ -38,7 +38,7 @@ from tools.utils_gui import (
     get_settings,
     release_instance_lock,
 )
-from tools.utils import goto, is_connected
+from tools.utils import collect_lan_suffixes, format_hostname, goto, is_connected
 
 from assets import *
 from bridge import ScanThread, UpdateThread
@@ -116,6 +116,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.remember = False
         self.autoupdate = True
         self.ip_forwarding_enabled = False
+        self.hide_dns_suffix = True
 
         self.from_tray = False
 
@@ -545,6 +546,20 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
     def current_index(self):
         return self.scanner.devices[self.tableScan.currentRow()]
 
+    def display_hostname(self, hostname):
+        """Format a device hostname with optional intelligent local DNS suffix hiding."""
+        router_host = None
+        router_obj = getattr(self.scanner, 'router', None)
+        if router_obj is not None and not isinstance(router_obj, dict):
+            router_host = getattr(router_obj, 'hostname', None)
+        if not router_host:
+            for d in self.scanner.devices:
+                if d.type == DeviceType.ROUTER:
+                    router_host = getattr(d, 'hostname', None)
+                    break
+        suffixes = collect_lan_suffixes(self.scanner.devices, router_hostname=router_host)
+        return format_hostname(hostname, hide_suffix=self.hide_dns_suffix, extra_suffixes=suffixes)
+
     def cellClicked(self, row, column):
         """
         Copy selected cell data to clipboard
@@ -552,6 +567,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         device = self.current_index()
         props = device.to_dict()
         props.pop('admin', None)
+        if 'hostname' in props:
+            props['hostname'] = self.display_hostname(props['hostname'])
         values = list(props.values())
         if column < 0 or column >= len(values):
             return
@@ -623,6 +640,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
         props = device.to_dict()
         del props['admin']
+        if 'hostname' in props:
+            props['hostname'] = self.display_hostname(props['hostname'])
 
         for column, prop in enumerate(props.values()):
             self.fillTableCell(row, column, prop, colors)

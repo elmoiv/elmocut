@@ -110,7 +110,7 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
 - Full **cross-platform support** for **Linux** and **Windows** (locale-independent — works on English, German, French, Spanish, etc.).
 - Full **dual-stack IPv4 & IPv6** support:
   - Discovers IPv4, dual-stack, and IPv6-only devices in any IPv4 subnet (`10.x`, `172.16–31.x`, `192.168.x`, `/30`–`/20`, and `/24`-windowed `/16`/`/8`).
-  - Displays device hostnames via reverse DNS, local hostname, DHCP sniffer, `avahi-resolve`, and NetBIOS NBSTAT (UDP/137).
+  - Displays device hostnames via reverse DNS, local hostname, DHCP sniffer, `avahi-resolve`, and NetBIOS NBSTAT (UDP/137), with intelligent **local DNS suffix hiding** (enabled by default in Settings, e.g. `IPhone.fritz.box` → `IPhone` while keeping `fritz.box` intact).
   - Dual-stack ARP (IPv4) + NDP (`ICMPv6ND_NA`) spoofing and restoration on exit/stop.
   - Automatic dual-stack forwarding (including temporary `iptables`/`ip6tables` `FORWARD` rules on Linux so UFW does not drop sniffed traffic, and `accept_ra=2` for IPv6).
 - **Per-device Bandwidth Throttling**: Set Download & Upload limits (KB/s) directly inside the Device window (Linux kernel `tc` HTB + Windows userspace token-bucket forwarder). Throttled devices blink **orange** in the main list.

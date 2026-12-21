@@ -915,6 +915,98 @@ def resolve_hostnames_batch(ip_mac_pairs, max_workers=16, dhcp_hostnames=None):
     return results
 
 
+_COMMON_LAN_SUFFIXES = (
+    '.home.arpa',
+    '.localdomain',
+    '.fritz.box',
+    '.speedport.ip',
+    '.vodafone.station',
+    '.easy.box',
+    '.o2.box',
+    '.local',
+    '.lan',
+    '.home',
+    '.internal',
+    '.intranet',
+    '.corp',
+    '.box',
+    '.router',
+    '.arpa',
+)
+
+
+def collect_lan_suffixes(devices=None, router_hostname=None):
+    """
+    Intelligently detect local DNS suffixes from:
+    1. The router's own hostname (e.g. 'fritz.box' -> '.fritz.box',
+       'router.myhouse.net' -> '.router.myhouse.net' & '.myhouse.net').
+    2. Majority domain suffixes shared by 2+ non-admin devices.
+    3. Well-known local/router DNS suffixes (_COMMON_LAN_SUFFIXES).
+    Returns dot-prefixed lowercase suffixes sorted longest-first.
+    """
+    suffixes = set(_COMMON_LAN_SUFFIXES)
+
+    if router_hostname and isinstance(router_hostname, str):
+        rh = router_hostname.strip().rstrip('.').lower()
+        if rh and rh != '-' and not _is_valid_ip(rh) and '.' in rh:
+            suffixes.add('.' + rh)
+            parts = rh.split('.')
+            if len(parts) >= 3:
+                suffixes.add('.' + '.'.join(parts[1:]))
+
+    if devices:
+        counts = {}
+        for dev in devices:
+            if getattr(dev, 'admin', False):
+                continue
+            host = getattr(dev, 'hostname', '')
+            if not host or host == '-':
+                continue
+            raw = str(host).strip().rstrip('.').lower()
+            if not raw or _is_valid_ip(raw) or '.' not in raw:
+                continue
+            _, dom = raw.split('.', 1)
+            if dom:
+                dot_dom = '.' + dom
+                counts[dot_dom] = counts.get(dot_dom, 0) + 1
+        for dot_dom, cnt in counts.items():
+            if cnt >= 2:
+                suffixes.add(dot_dom)
+
+    return sorted(suffixes, key=len, reverse=True)
+
+
+def format_hostname(hostname, hide_suffix=True, extra_suffixes=None):
+    """
+    Strip a matching local DNS suffix from a hostname (preserving original casing),
+    while keeping standalone router/domain hostnames like 'fritz.box' intact.
+    """
+    if not hide_suffix or not hostname or hostname in ('-', ''):
+        return hostname
+    raw = str(hostname).strip().rstrip('.')
+    if not raw or raw == '-' or _is_valid_ip(raw) or '.' not in raw:
+        return hostname
+
+    candidates = set(_COMMON_LAN_SUFFIXES)
+    if extra_suffixes:
+        for s in extra_suffixes:
+            if s:
+                s_clean = str(s).strip().rstrip('.').lower()
+                if s_clean:
+                    candidates.add(s_clean if s_clean.startswith('.') else '.' + s_clean)
+
+    low = raw.lower()
+    for suffix in sorted(candidates, key=len, reverse=True):
+        # Never strip a hostname that IS the suffix itself (e.g. 'fritz.box')
+        if low == suffix.lstrip('.'):
+            return raw
+        if low.endswith(suffix):
+            short = raw[:len(raw) - len(suffix)]
+            if short and short.strip('.'):
+                return short
+    return raw
+
+
 def get_my_ip(iface_name):
     """
     Get IPv4 address for the given interface.

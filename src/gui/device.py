@@ -492,7 +492,7 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         if device.name and device.name != '-':
             display = device.name
         elif getattr(device, 'hostname', '-') not in ('', '-'):
-            display = device.hostname
+            display = self.elmocut.display_hostname(device.hostname)
         else:
             display = device.ip if device.ip != '-' else device.ipv6
         self.setWindowTitle(f'elmoCut - {display} ({device.ip if device.ip != "-" else device.ipv6})')

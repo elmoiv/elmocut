@@ -352,3 +352,37 @@ def test_ipv6_helpers_and_real_host():
         mock_nb.assert_not_called()
 
 
+def test_format_hostname_and_lan_suffix_stripping():
+    from types import SimpleNamespace
+
+    # Standard router/LAN suffixes (case-preserving, standalone suffix kept intact)
+    assert utils.format_hostname('IPhone.fritz.box') == 'IPhone'
+    assert utils.format_hostname('fritz.box') == 'fritz.box'
+    assert utils.format_hostname('FRITZ.BOX') == 'FRITZ.BOX'
+    assert utils.format_hostname('my-pc.lan') == 'my-pc'
+    assert utils.format_hostname('printer.local') == 'printer'
+    assert utils.format_hostname('nas.home.arpa') == 'nas'
+
+    # hide_suffix=False preserves full hostname
+    assert utils.format_hostname('IPhone.fritz.box', hide_suffix=False) == 'IPhone.fritz.box'
+
+    # Non-hostname values stay untouched
+    assert utils.format_hostname('-') == '-'
+    assert utils.format_hostname('') == ''
+    assert utils.format_hostname('192.168.1.10') == '192.168.1.10'
+    assert utils.format_hostname('2a02::10') == '2a02::10'
+
+    # Custom router hostname and majority suffix detection across 2+ devices
+    devices = [
+        SimpleNamespace(admin=False, hostname='a.myhouse.net'),
+        SimpleNamespace(admin=False, hostname='b.myhouse.net'),
+        SimpleNamespace(admin=False, hostname='solo.otherdomain.org'),
+    ]
+    suffixes = utils.collect_lan_suffixes(devices, router_hostname='myrouter.custom')
+    assert utils.format_hostname('laptop.myrouter.custom', extra_suffixes=suffixes) == 'laptop'
+    assert utils.format_hostname('myrouter.custom', extra_suffixes=suffixes) == 'myrouter.custom'
+    assert utils.format_hostname('a.myhouse.net', extra_suffixes=suffixes) == 'a'
+    assert utils.format_hostname('b.myhouse.net', extra_suffixes=suffixes) == 'b'
+    assert utils.format_hostname('solo.otherdomain.org', extra_suffixes=suffixes) == 'solo.otherdomain.org'
+
+
