@@ -184,22 +184,30 @@ def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings)
     win.tableScan.selectRow(2)
     win.deviceDoubleClicked()
     dev_win = win.device_windows[devices[2].mac]
+    assert dev_win.groupBox.title() == 'IPv4 Address'
+    assert dev_win.groupIpv6.title() == 'IPv6 Address'
     assert dev_win.lblIP.text() == devices[2].ip
+    assert dev_win.lblIPv6.text() == devices[2].ipv6
     assert dev_win.lblMAC.text() == devices[2].mac
     assert 'my-desktop' in dev_win.windowTitle()
 
-    # Change nickname -> overrides Hostname / Nickname column in table
+    # Change nickname -> overrides Hostname / Nickname column in table and keeps window open
+    dev_win.show()
     dev_win.txtNickname.setText('GamingPC')
     dev_win.changeName()
     assert Nicknames().get_name(devices[2].mac) == 'GamingPC'
     assert devices[2].name == 'GamingPC'
     assert win.tableScan.item(2, 4).text() == 'GamingPC'
+    assert dev_win.isVisible() is True
+    assert 'GamingPC' in dev_win.windowTitle()
 
-    # Reset nickname -> reverts Hostname / Nickname column back to formatted hostname
+    # Reset nickname -> reverts Hostname / Nickname column back to formatted hostname and stays open
     dev_win.resetName()
     assert Nicknames().get_name(devices[2].mac) == '-'
     assert devices[2].name == '-'
     assert win.tableScan.item(2, 4).text() == 'my-desktop'
+    assert dev_win.isVisible() is True
+    dev_win.hide()
 
     # Emit URL callback from a background worker thread (must safely update table on GUI thread)
     dev_win.btnStartWatch.setEnabled(False)
@@ -276,7 +284,12 @@ def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings)
     copy_to_clipboard(dev_win.lblMAC.text())
     assert QApplication.clipboard().text() == devices[2].mac
 
-    # Live traffic graph polls active watcher bytes and renders without errors
+    # Live traffic graph polls active watcher bytes, supports time span change, and renders
+    assert [dev_win.comboGraphWindow.itemText(i) for i in range(dev_win.comboGraphWindow.count())] == [
+        '30s', '60s', '2m', '5m'
+    ]
+    dev_win.comboGraphWindow.setCurrentText('2m')
+    assert dev_win.trafficGraph.window_seconds == 120
     fake_divert = MagicMock()
     fake_divert.get_and_reset_traffic_bytes.return_value = (250_000, 50_000)
     win.watched_devices[devices[2].mac] = fake_divert

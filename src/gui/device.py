@@ -28,17 +28,18 @@ from models.device import Device
 
 
 class TrafficGraphWidget(QWidget):
-    """Lightweight real-time Download / Upload speed graph (60-second rolling window)."""
+    """Lightweight real-time Down / Up speed graph with selectable time window and Y-axis scale."""
 
-    def __init__(self, parent=None, history_len=60):
+    def __init__(self, parent=None, max_history=300, window_seconds=60):
         super().__init__(parent)
-        self.history_len = history_len
-        self.dl_samples = deque([0.0] * history_len, maxlen=history_len)
-        self.ul_samples = deque([0.0] * history_len, maxlen=history_len)
+        self.max_history = max_history
+        self.window_seconds = window_seconds
+        self.dl_samples = deque([0.0] * max_history, maxlen=max_history)
+        self.ul_samples = deque([0.0] * max_history, maxlen=max_history)
         self._current_dl = 0.0
         self._current_ul = 0.0
-        self.setMinimumHeight(105)
-        self.setMaximumHeight(130)
+        self.setMinimumHeight(115)
+        self.setMaximumHeight(200)
 
     @staticmethod
     def _format_speed(bps: float) -> str:
@@ -48,6 +49,19 @@ class TrafficGraphWidget(QWidget):
         if bits_per_sec >= 1_000:
             return f"{bits_per_sec / 1_000:.1f} kbit/s"
         return f"{int(bits_per_sec)} bit/s"
+
+    @staticmethod
+    def _format_axis(bps: float) -> str:
+        bits_per_sec = bps * 8.0
+        if bits_per_sec >= 1_000_000:
+            return f"{bits_per_sec / 1_000_000:.1f}M"
+        if bits_per_sec >= 1_000:
+            return f"{bits_per_sec / 1_000:.0f}k"
+        return f"{int(bits_per_sec)}b"
+
+    def set_time_window(self, seconds: int):
+        self.window_seconds = max(10, min(self.max_history, int(seconds)))
+        self.update()
 
     def add_sample(self, dl_bytes_per_sec: float, ul_bytes_per_sec: float):
         dl = max(0.0, float(dl_bytes_per_sec))
@@ -59,8 +73,8 @@ class TrafficGraphWidget(QWidget):
         self.update()
 
     def clear(self):
-        self.dl_samples = deque([0.0] * self.history_len, maxlen=self.history_len)
-        self.ul_samples = deque([0.0] * self.history_len, maxlen=self.history_len)
+        self.dl_samples = deque([0.0] * self.max_history, maxlen=self.max_history)
+        self.ul_samples = deque([0.0] * self.max_history, maxlen=self.max_history)
         self._current_dl = 0.0
         self._current_ul = 0.0
         self.update()
@@ -75,6 +89,7 @@ class TrafficGraphWidget(QWidget):
         bg_color = QColor('#161b22' if is_dark else '#f6f8fa')
         grid_color = QColor('#30363d' if is_dark else '#d0d7de')
         text_color = QColor('#c9d1d9' if is_dark else '#24292f')
+        muted_color = QColor('#8b949e' if is_dark else '#57606a')
         dl_color = QColor('#3fb950' if is_dark else '#1a7f37')
         ul_color = QColor('#58a6ff' if is_dark else '#0969da')
 
@@ -82,19 +97,37 @@ class TrafficGraphWidget(QWidget):
         painter.setPen(QPen(grid_color, 1))
         painter.drawRect(rect)
 
-        top_pad = 22
-        plot_rect = rect.adjusted(6, top_pad, -6, -6)
+        top_pad = 24
+        left_pad = 54
+        plot_rect = rect.adjusted(left_pad, top_pad, -8, -8)
         if plot_rect.width() <= 10 or plot_rect.height() <= 10:
             return
 
-        # Horizontal grid lines (25%, 50%, 75%)
-        grid_pen = QPen(grid_color, 1, Qt.PenStyle.DotLine)
-        painter.setPen(grid_pen)
-        for frac in (0.25, 0.5, 0.75):
-            y = plot_rect.bottom() - frac * plot_rect.height()
-            painter.drawLine(QPointF(plot_rect.left(), y), QPointF(plot_rect.right(), y))
+        vis_dl = list(self.dl_samples)[-self.window_seconds:]
+        vis_ul = list(self.ul_samples)[-self.window_seconds:]
+        peak = max(max(vis_dl, default=0.0), max(vis_ul, default=0.0), 1250.0)  # min 10 kbit/s
 
-        peak = max(max(self.dl_samples, default=0.0), max(self.ul_samples, default=0.0), 12500.0)  # min 100 kbit/s
+        # Horizontal grid lines (0%, 50%, 100%) + vertical Y-axis labels
+        axis_font = QFont()
+        axis_font.setPointSize(8)
+        painter.setFont(axis_font)
+        grid_pen = QPen(grid_color, 1, Qt.PenStyle.DotLine)
+
+        for frac in (0.0, 0.5, 1.0):
+            y = plot_rect.bottom() - frac * plot_rect.height()
+            if frac > 0.0:
+                painter.setPen(grid_pen)
+                painter.drawLine(QPointF(plot_rect.left(), y), QPointF(plot_rect.right(), y))
+            painter.setPen(muted_color)
+            label = "0" if frac == 0.0 else self._format_axis(peak * frac)
+            painter.drawText(
+                rect.left() + 4,
+                int(y - 6),
+                left_pad - 8,
+                14,
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                label,
+            )
 
         def _draw_series(samples, line_col):
             n = len(samples)
@@ -123,8 +156,8 @@ class TrafficGraphWidget(QWidget):
             painter.setPen(QPen(line_col, 2))
             painter.drawPath(line_path)
 
-        _draw_series(self.dl_samples, dl_color)
-        _draw_series(self.ul_samples, ul_color)
+        _draw_series(vis_dl, dl_color)
+        _draw_series(vis_ul, ul_color)
 
         # Header legend & live speed readout
         font = QFont()
@@ -134,18 +167,15 @@ class TrafficGraphWidget(QWidget):
 
         header_y = rect.top() + 15
         painter.setPen(dl_color)
-        dl_text = f"↓ DL: {self._format_speed(self._current_dl)}"
-        painter.drawText(rect.left() + 8, header_y, dl_text)
+        painter.drawText(rect.left() + left_pad, header_y, f"↓ Down: {self._format_speed(self._current_dl)}")
 
         painter.setPen(ul_color)
-        ul_text = f"↑ UL: {self._format_speed(self._current_ul)}"
-        painter.drawText(rect.left() + 165, header_y, ul_text)
+        painter.drawText(rect.left() + left_pad + 160, header_y, f"↑ Up: {self._format_speed(self._current_ul)}")
 
         painter.setPen(text_color)
         font.setBold(False)
         painter.setFont(font)
-        peak_text = f"Scale: {self._format_speed(peak)}"
-        painter.drawText(rect.right() - 145, header_y, peak_text)
+        painter.drawText(rect.right() - 145, header_y, f"Max: {self._format_speed(peak)}")
 
 
 class DeviceWindow(QMainWindow, Ui_MainWindow):
@@ -199,12 +229,37 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         self.gridLayout_5.addWidget(self.tableUrlWatch, 1, 0, 1, 1)
         self.gridLayout_5.addWidget(self.lblWatchStats, 2, 0, 1, 1)
 
+        self.groupBox.setTitle("IPv4 Address")
         self.lblIP.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.lblMAC.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.lblIP.setCursor(Qt.CursorShape.PointingHandCursor)
         self.lblMAC.setCursor(Qt.CursorShape.PointingHandCursor)
         clickable(self.lblIP).connect(lambda: copy_to_clipboard(self.lblIP.text()))
         clickable(self.lblMAC).connect(lambda: copy_to_clipboard(self.lblMAC.text()))
+
+        # Add IPv6 Address box right below IPv4 Address on the left panel
+        self.groupIpv6 = QGroupBox("IPv6 Address", parent=self.centralwidget)
+        self.groupIpv6.setMinimumSize(300, 56)
+        self.groupIpv6.setMaximumSize(310, 16777215)
+        ipv6_font = QFont()
+        ipv6_font.setPointSize(10)
+        self.groupIpv6.setFont(ipv6_font)
+        ipv6_layout = QGridLayout(self.groupIpv6)
+        self.lblIPv6 = QLabel("-", parent=self.groupIpv6)
+        lbl_v6_font = QFont()
+        lbl_v6_font.setPointSize(11)
+        self.lblIPv6.setFont(lbl_v6_font)
+        self.lblIPv6.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lblIPv6.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.lblIPv6.setCursor(Qt.CursorShape.PointingHandCursor)
+        clickable(self.lblIPv6).connect(lambda: copy_to_clipboard(self.lblIPv6.text()))
+        ipv6_layout.addWidget(self.lblIPv6, 0, 0)
+
+        self.gridLayout.removeWidget(self.groupBox_2)
+        self.gridLayout.removeWidget(self.groupBox_3)
+        self.gridLayout.addWidget(self.groupIpv6, 1, 0, 1, 1)
+        self.gridLayout.addWidget(self.groupBox_2, 2, 0, 1, 1)
+        self.gridLayout.addWidget(self.groupBox_3, 3, 0, 1, 1)
 
         self.btnChange.clicked.connect(self.changeName)
         self.btnReset.clicked.connect(self.resetName)
@@ -266,14 +321,27 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         throttle_layout.addWidget(self.btnStartThrottle, 3, 0)
         throttle_layout.addWidget(self.btnStopThrottle, 3, 1)
         throttle_layout.addWidget(self.lblThrottleStatus, 4, 0, 1, 2)
-        self.gridLayout.addWidget(self.groupThrottle, 3, 0, 1, 1)
+        self.gridLayout.addWidget(self.groupThrottle, 4, 0, 1, 1)
 
         # Live traffic graph between Watcher controls and URL table
-        self.groupTrafficGraph = QGroupBox("Live Traffic (Download / Upload)", parent=self.centralwidget)
+        self.groupTrafficGraph = QGroupBox("Live Traffic (Down / Up)", parent=self.centralwidget)
         graph_layout = QGridLayout(self.groupTrafficGraph)
         graph_layout.setContentsMargins(6, 6, 6, 6)
+
+        graph_bar = QHBoxLayout()
+        lbl_span = QLabel("Time span:", parent=self.groupTrafficGraph)
+        self.comboGraphWindow = QComboBox(parent=self.groupTrafficGraph)
+        for label, secs in (('30s', 30), ('60s', 60), ('2m', 120), ('5m', 300)):
+            self.comboGraphWindow.addItem(label, secs)
+        self.comboGraphWindow.setCurrentIndex(1)  # Default: 60s
+        self.comboGraphWindow.currentIndexChanged.connect(self._on_graph_window_changed)
+        graph_bar.addStretch(1)
+        graph_bar.addWidget(lbl_span)
+        graph_bar.addWidget(self.comboGraphWindow)
+
         self.trafficGraph = TrafficGraphWidget(parent=self.groupTrafficGraph)
-        graph_layout.addWidget(self.trafficGraph, 0, 0)
+        graph_layout.addLayout(graph_bar, 0, 0)
+        graph_layout.addWidget(self.trafficGraph, 1, 0)
 
         self.gridLayout_2.removeWidget(self.groupBox_5)
         self.gridLayout_2.addWidget(self.groupTrafficGraph, 1, 0, 1, 1)
@@ -423,6 +491,11 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         if proto_str.startswith('DoT'):
             return QColor('#bc8cff' if is_dark else '#6f42c1')
         return QColor('#8b949e' if is_dark else '#57606a')
+
+    def _on_graph_window_changed(self):
+        secs = self.comboGraphWindow.currentData()
+        if secs:
+            self.trafficGraph.set_time_window(int(secs))
 
     def _poll_traffic_stats(self):
         if not self.device:
@@ -648,8 +721,11 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         else:
             display = device.ip if device.ip != '-' else device.ipv6
         self.setWindowTitle(f'elmoCut - {display} ({device.ip if device.ip != "-" else device.ipv6})')
-        self.lblIP.setText(device.ip if device.ip != '-' else device.ipv6)
-        self.lblIP.setToolTip(f'IPv4: {device.ip}\nIPv6: {device.ipv6}')
+        self.lblIP.setText(device.ip or '-')
+        self.lblIP.setToolTip(f'IPv4: {device.ip}')
+        self.lblIPv6.setText(getattr(device, 'ipv6', '-') or '-')
+        addrs = getattr(device, 'ipv6_addrs', []) or []
+        self.lblIPv6.setToolTip('\n'.join(addrs) if addrs else f'IPv6: {self.lblIPv6.text()}')
         self.lblMAC.setText(device.mac)
         if device.name != '-':
             self.txtNickname.setText(device.name)
@@ -706,7 +782,13 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
     def instantApplyChanges(self, name):
         self.device.name = name
         self.elmocut.fillTableRow(self.current_row, self.device)
-        self.close()
+        if name and name != '-':
+            display = name
+        elif getattr(self.device, 'hostname', '-') not in ('', '-'):
+            display = self.elmocut.display_hostname(self.device.hostname)
+        else:
+            display = self.device.ip if self.device.ip != '-' else self.device.ipv6
+        self.setWindowTitle(f'elmoCut - {display} ({self.device.ip if self.device.ip != "-" else self.device.ipv6})')
 
     def showEvent(self, event):
         self.tableUrlWatch.scrollToTop()
