@@ -74,9 +74,10 @@ def test_show_devices_colors_and_clamped_counts(qapp, isolate_settings):
     assert win.tableScan.item(1, 4).text() == 'parrot'
     assert win.tableScan.item(2, 4).text() == 'my-desktop'
     assert win.tableScan.item(3, 4).text() == 'TV'  # Nickname overrides hostname livingroom-tv
-    assert win.tableScan.item(0, 0).toolTip() == 'Type: Router'
-    assert win.tableScan.item(1, 0).toolTip() == 'Type: Me'
-    assert win.tableScan.item(2, 0).toolTip() == 'Type: User'
+    assert win.tableScan.item(0, 0).toolTip() == 'Type: Router · Protected gateway device'
+    assert win.tableScan.item(1, 0).toolTip() == 'Type: Me · Your own device (protected)'
+    assert win.tableScan.item(2, 0).toolTip() == 'Type: User · Killed (internet access blocked)'
+    assert win.tableScan.item(3, 0).toolTip() == 'Type: User · Watched (URL/traffic watcher active)'
     # Turning off hide_dns_suffix restores full hostname
     win.hide_dns_suffix = False
     win.showDevices()

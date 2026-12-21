@@ -624,6 +624,20 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
         self.tableScan.setItem(row, column, ql)
 
+    def _device_tooltip(self, device):
+        """Return hover tooltip explaining both device Type and row color/status."""
+        if device.admin:
+            if device.type == DeviceType.ROUTER:
+                return f'Type: {device.type} · Protected gateway device'
+            return f'Type: {device.type} · Your own device (protected)'
+        if device.mac in self.throttled_devices:
+            return f'Type: {device.type} · Bandwidth-limited (flashing orange)'
+        if device.mac in self.watched_devices:
+            return f'Type: {device.type} · Watched (URL/traffic watcher active)'
+        if device.mac in self.killer.killed:
+            return f'Type: {device.type} · Killed (internet access blocked)'
+        return f'Type: {device.type} · Active (normal)'
+
     def fillTableRow(self, row, device):
         if device.admin:
             if device.type == DeviceType.ROUTER:
@@ -639,7 +653,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         else:
             colors = []
 
-        tooltip = f'Type: {device.type}'
+        tooltip = self._device_tooltip(device)
         for column, prop in enumerate(self._row_values(device)):
             self.fillTableCell(row, column, prop, colors, tooltip=tooltip)
 
