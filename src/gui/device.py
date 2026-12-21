@@ -331,13 +331,15 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         graph_bar = QHBoxLayout()
         lbl_span = QLabel("Time span:", parent=self.groupTrafficGraph)
         self.comboGraphWindow = QComboBox(parent=self.groupTrafficGraph)
+        self.comboGraphWindow.setMinimumWidth(84)
+        self.comboGraphWindow.view().setMinimumWidth(84)
         for label, secs in (('30s', 30), ('60s', 60), ('2m', 120), ('5m', 300)):
             self.comboGraphWindow.addItem(label, secs)
         self.comboGraphWindow.setCurrentIndex(1)  # Default: 60s
         self.comboGraphWindow.currentIndexChanged.connect(self._on_graph_window_changed)
-        graph_bar.addStretch(1)
         graph_bar.addWidget(lbl_span)
         graph_bar.addWidget(self.comboGraphWindow)
+        graph_bar.addStretch(1)
 
         self.trafficGraph = TrafficGraphWidget(parent=self.groupTrafficGraph)
         graph_layout.addLayout(graph_bar, 0, 0)
