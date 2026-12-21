@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
     QSystemTrayIcon,
 )
 from PyQt6.QtGui import QPixmap, QIcon, QAction, QFont, QKeySequence, QShortcut
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 
 from ui.ui_main import Ui_MainWindow
 
@@ -108,6 +108,11 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.watched_devices: dict[str, ElmoDivert] = {}
         self.throttled_devices: dict[str, BandwidthLimiter] = {}
         self.whitelist: set[str] = set()
+        self.auto_kill_new = False
+        self.device_timers: dict[str, dict] = {}
+        self._schedule_timer = QTimer(self)
+        self._schedule_timer.setInterval(1000)
+        self._schedule_timer.timeout.connect(self._tick_device_timers)
         self._auto_live_discovery = False
         self._columns_auto_sized = False
         self.scanner = Scanner(self)
@@ -364,6 +369,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.about_window.hide()
 
     def quit_all(self):
+        self.cancel_all_device_timers()
         self.stop_live_discovery()
         self.stop_all_throttling(wait=True)
         self.stop_all_watching(wait=True)
@@ -524,6 +530,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
             return
 
         # Full shutdown
+        self.cancel_all_device_timers()
         self.stop_live_discovery()
         self.stop_all_throttling(wait=True)
         self.stop_all_watching(wait=True)
@@ -743,6 +750,104 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
         self.tableScan.setItem(row, column, ql)
 
+    def cancel_all_device_timers(self):
+        self.device_timers.clear()
+        if self._schedule_timer.isActive():
+            self._schedule_timer.stop()
+
+    def start_device_timer(self, device, action: str, duration_seconds: int) -> bool:
+        """
+        Start a per-device online/offline countdown timer.
+        - action == 'block': kill now, automatically unkill when timer expires.
+        - action == 'allow': unkill now, automatically kill when timer expires.
+        """
+        if device is None or device.admin or duration_seconds <= 0:
+            return False
+        mac = device.mac.upper()
+        if action == 'block':
+            if mac in self.whitelist or mac in self.watched_devices or mac in self.throttled_devices:
+                return False
+            if self.ip_forwarding_enabled:
+                if not self.request_disable_ip_forwarding():
+                    return False
+            if mac not in self.killer.killed:
+                self.killer.kill(device)
+                set_settings('killed', list(self.killer.killed) * self.remember)
+            self.log(f'Blocking {device.ip} for {duration_seconds // 60}m', 'fuchsia')
+        elif action == 'allow':
+            if mac in self.killer.killed:
+                self.killer.unkill(device)
+                set_settings('killed', list(self.killer.killed) * self.remember)
+            self.log(f'Allowing {device.ip} for {duration_seconds // 60}m', 'lime')
+        else:
+            return False
+
+        self.device_timers[mac] = {
+            'device': device,
+            'action': action,
+            'remaining': int(duration_seconds),
+        }
+        if not self._schedule_timer.isActive():
+            self._schedule_timer.start()
+        self.showDevices()
+        dev_win = self.device_windows.get(mac)
+        if dev_win is not None:
+            dev_win.refresh_timer_ui()
+        return True
+
+    def cancel_device_timer(self, mac: str):
+        norm = mac.upper()
+        if norm in self.device_timers:
+            self.device_timers.pop(norm, None)
+        if not self.device_timers and self._schedule_timer.isActive():
+            self._schedule_timer.stop()
+        dev_win = self.device_windows.get(norm)
+        if dev_win is not None:
+            dev_win.refresh_timer_ui()
+        self.showDevices()
+
+    def _tick_device_timers(self):
+        if not self.device_timers:
+            self._schedule_timer.stop()
+            return
+        expired = []
+        for mac, entry in list(self.device_timers.items()):
+            entry['remaining'] -= 1
+            if entry['remaining'] <= 0:
+                expired.append((mac, entry))
+            else:
+                dev_win = self.device_windows.get(mac)
+                if dev_win is not None:
+                    dev_win.refresh_timer_ui()
+
+        for mac, entry in expired:
+            self.device_timers.pop(mac, None)
+            dev = entry['device']
+            if entry['action'] == 'block':
+                if mac in self.killer.killed:
+                    self.killer.unkill(dev)
+                    set_settings('killed', list(self.killer.killed) * self.remember)
+                self.log(f'Timer expired: unkilled {dev.ip}', 'lime')
+            elif entry['action'] == 'allow':
+                if (
+                    mac not in self.whitelist
+                    and mac not in self.watched_devices
+                    and mac not in self.throttled_devices
+                    and not self.ip_forwarding_enabled
+                    and mac not in self.killer.killed
+                ):
+                    self.killer.kill(dev)
+                    set_settings('killed', list(self.killer.killed) * self.remember)
+                    self.log(f'Timer expired: killed {dev.ip}', 'fuchsia')
+            dev_win = self.device_windows.get(mac)
+            if dev_win is not None:
+                dev_win.refresh_timer_ui()
+
+        if not self.device_timers and self._schedule_timer.isActive():
+            self._schedule_timer.stop()
+        if expired:
+            self.showDevices()
+
     def _device_tooltip(self, device):
         """Return hover tooltip explaining both device Type and row color/status."""
         if device.admin:
@@ -750,14 +855,22 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
                 return f'Type: {device.type} · Protected gateway device'
             return f'Type: {device.type} · Your own device (protected)'
         if device.mac in self.throttled_devices:
-            return f'Type: {device.type} · Bandwidth-limited (orange)'
-        if device.mac in self.watched_devices:
-            return f'Type: {device.type} · Watched (URL/traffic watcher active)'
-        if device.mac in self.killer.killed:
-            return f'Type: {device.type} · Killed (internet access blocked)'
-        if device.mac in self.whitelist:
-            return f'Type: {device.type} · Whitelisted (protected from Kill / Kill All)'
-        return f'Type: {device.type} · Active (normal)'
+            base = f'Type: {device.type} · Bandwidth-limited (orange)'
+        elif device.mac in self.watched_devices:
+            base = f'Type: {device.type} · Watched (URL/traffic watcher active)'
+        elif device.mac in self.killer.killed:
+            base = f'Type: {device.type} · Killed (internet access blocked)'
+        elif device.mac in self.whitelist:
+            base = f'Type: {device.type} · Whitelisted (protected from Kill / Kill All)'
+        else:
+            base = f'Type: {device.type} · Active (normal)'
+        timer = self.device_timers.get(device.mac.upper())
+        if timer is not None:
+            rem = max(0, int(timer['remaining']))
+            mins, secs = divmod(rem, 60)
+            verb = 'Block' if timer['action'] == 'block' else 'Allow'
+            base += f' · Timer ({verb}): {mins:02d}:{secs:02d}'
+        return base
 
     def fillTableRow(self, row, device):
         if device.admin:
@@ -862,9 +975,23 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
             self.scanner.devices = admin_devs + user_devs
             if device.ip and device.ip != '-':
                 self.scanner.old_ips[device.mac] = device.ip
-            self.showDevices()
             display_addr = device.ip if device.ip and device.ip != '-' else device.ipv6
-            self.log(f'New device: {display_addr} ({device.mac})', 'aqua')
+            if (
+                is_new
+                and self.auto_kill_new
+                and not device.admin
+                and device.mac.upper() not in self.whitelist
+                and device.mac not in self.watched_devices
+                and device.mac not in self.throttled_devices
+                and not self.ip_forwarding_enabled
+                and device.mac not in self.killer.killed
+            ):
+                self.killer.kill(device)
+                set_settings('killed', list(self.killer.killed) * self.remember)
+                self.log(f'Auto-killed new device: {display_addr} ({device.mac})', 'fuchsia')
+            else:
+                self.log(f'New device: {display_addr} ({device.mac})', 'aqua')
+            self.showDevices()
         else:
             if device is not existing:
                 if device.ip and device.ip != '-' and existing.ip == '-':

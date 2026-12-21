@@ -52,16 +52,25 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.setWindowIcon(icon)
         self.setupUi(self)
 
-        # Add 'Hide local DNS suffix' checkbox inside groupBox_3
-        self.chkHideDnsSuffix = QCheckBox('Hide local DNS suffix (e.g. .fritz.box)', parent=self.groupBox_3)
+        # Add 'Hide local DNS suffix' and 'Auto-kill newly discovered devices' checkboxes inside groupBox_3
         chk_font = QFont()
         chk_font.setPointSize(10)
+        self.chkHideDnsSuffix = QCheckBox('Hide local DNS suffix (e.g. .fritz.box)', parent=self.groupBox_3)
         self.chkHideDnsSuffix.setFont(chk_font)
         self.gridLayout_3.addWidget(self.chkHideDnsSuffix, 3, 0, 1, 2)
-        self.groupBox_3.setMinimumSize(0, 138)
-        self.setMinimumSize(self.width(), self.height() + 30)
-        self.setMaximumSize(self.width(), self.height() + 30)
-        self.resize(self.width(), self.height() + 30)
+
+        self.chkAutoKillNew = QCheckBox('Auto-kill newly discovered devices', parent=self.groupBox_3)
+        self.chkAutoKillNew.setFont(chk_font)
+        self.chkAutoKillNew.setToolTip(
+            'Automatically block non-whitelisted devices detected by live background discovery '
+            '(requires IP forwarding disabled).'
+        )
+        self.gridLayout_3.addWidget(self.chkAutoKillNew, 4, 0, 1, 2)
+
+        self.groupBox_3.setMinimumSize(0, 166)
+        self.setMinimumSize(self.width(), self.height() + 56)
+        self.setMaximumSize(self.width(), self.height() + 56)
+        self.resize(self.width(), self.height() + 56)
         self.setFixedSize(self.size())
 
         if IS_LINUX:
@@ -93,6 +102,7 @@ class Settings(QMainWindow, Ui_MainWindow):
         iface         = self.comboInterface.currentText()
         is_ip_forward = self.chkIpForwarding.isChecked()
         hide_suffix   = self.chkHideDnsSuffix.isChecked()
+        auto_kill_new = self.chkAutoKillNew.isChecked()
 
         exe_path = _get_autostart_command()
         if is_autostart:
@@ -122,6 +132,7 @@ class Settings(QMainWindow, Ui_MainWindow):
             is_ip_forward,
             hide_suffix,
             sorted(self.elmocut.whitelist),
+            auto_kill_new,
         ])
 
         old_iface = self.elmocut.scanner.iface.name
@@ -295,6 +306,7 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.elmocut.ip_forwarding_enabled = s['ip_forwarding']
         self.elmocut.hide_dns_suffix = s.get('hide_dns_suffix', True)
         self.elmocut.whitelist = {m.upper() for m in s.get('whitelist', []) if m}
+        self.elmocut.auto_kill_new = bool(s.get('auto_kill_new', False))
         max_hosts = max(1, self.elmocut.scanner.get_max_host_count())
         cnt = s['count']
         if cnt <= 0 or cnt >= max_hosts or (cnt in (254, 255) and max_hosts > 255):
@@ -322,6 +334,7 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.chkRemember.setChecked(s['remember'])
         self.chkAutoupdate.setChecked(s['autoupdate'])
         self.chkHideDnsSuffix.setChecked(s.get('hide_dns_suffix', True))
+        self.chkAutoKillNew.setChecked(bool(s.get('auto_kill_new', False)))
         self._sync_count_limits(s['count'])
         self.spinThreads.setValue(s['threads'])
         self.sliderThreads.setValue(s['threads'])

@@ -495,6 +495,67 @@ def test_multi_selection_and_whitelist(qapp, isolate_settings):
     win.tray_icon.hide()
 
 
+def test_auto_kill_new_devices_respects_whitelist_and_forwarding(qapp, isolate_settings):
+    win, _ = _make_gui(qapp)
+    win.scanner.devices = _sample_devices()[:2]
+    win.auto_kill_new = True
+    win.ip_forwarding_enabled = False
+
+    dev_new = Device(ip='192.168.1.50', mac='10:20:30:40:50:60', vendor='NewCo', dtype=DeviceType.USER, name='-', admin=False)
+    dev_wl = Device(ip='192.168.1.51', mac='10:20:30:40:50:61', vendor='SafeCo', dtype=DeviceType.USER, name='-', admin=False)
+    dev_fwd = Device(ip='192.168.1.52', mac='10:20:30:40:50:62', vendor='FwdCo', dtype=DeviceType.USER, name='-', admin=False)
+    win.whitelist.add(dev_wl.mac)
+
+    with patch.object(win.killer, 'kill', side_effect=lambda d: win.killer.killed.__setitem__(d.mac, d)):
+        win._on_device_discovered(dev_new, True)
+        assert dev_new.mac in win.killer.killed
+
+        win._on_device_discovered(dev_wl, True)
+        assert dev_wl.mac not in win.killer.killed
+
+        win.ip_forwarding_enabled = True
+        win._on_device_discovered(dev_fwd, True)
+        assert dev_fwd.mac not in win.killer.killed
+
+    win.tray_icon.hide()
+
+
+def test_device_online_offline_timer(qapp, isolate_settings):
+    win, _ = _make_gui(qapp)
+    devices = _sample_devices()
+    win.scanner.devices = devices
+    win.ip_forwarding_enabled = False
+    dev = devices[2]
+
+    with patch.object(win.killer, 'kill', side_effect=lambda d: win.killer.killed.__setitem__(d.mac, d)), \
+         patch.object(win.killer, 'unkill', side_effect=lambda d: win.killer.killed.pop(d.mac, None)):
+        # Block for 2 seconds -> killed now, auto-unkilled after 2 ticks
+        assert win.start_device_timer(dev, 'block', 2) is True
+        assert dev.mac in win.killer.killed
+        assert 'Timer (Block): 00:02' in win._device_tooltip(dev)
+        win._tick_device_timers()
+        assert dev.mac in win.killer.killed
+        win._tick_device_timers()
+        assert dev.mac not in win.killer.killed
+        assert dev.mac not in win.device_timers
+
+        # Allow for 1 second -> unkilled now, auto-killed after 1 tick
+        win.killer.killed[dev.mac] = dev
+        assert win.start_device_timer(dev, 'allow', 1) is True
+        assert dev.mac not in win.killer.killed
+        win._tick_device_timers()
+        assert dev.mac in win.killer.killed
+        assert dev.mac not in win.device_timers
+
+        # Cancel stops active timer cleanly
+        assert win.start_device_timer(dev, 'block', 60) is True
+        win.cancel_device_timer(dev.mac)
+        assert dev.mac not in win.device_timers
+        assert win._schedule_timer.isActive() is False
+
+    win.tray_icon.hide()
+
+
 def test_live_device_discovered_slot_inserts_and_updates(qapp, isolate_settings):
     win, _ = _make_gui(qapp)
     win.scanner.devices = _sample_devices()[:2]  # router + me

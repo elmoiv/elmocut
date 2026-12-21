@@ -115,6 +115,7 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
   - Automatic dual-stack forwarding (including temporary `iptables`/`ip6tables` `FORWARD` rules on Linux so UFW does not drop sniffed traffic, and `accept_ra=2` for IPv6).
 - **Per-device Bandwidth Throttling**: Set Download & Upload limits (KB/s) directly inside the Device window (Linux kernel `tc` HTB + Windows userspace token-bucket forwarder). Throttled devices are highlighted in **orange** in the main list.
 - **Multi-selection & Persistent Whitelist**: Select multiple devices (`Ctrl+Click`, `Shift+Click`, click-drag, or `Select All` / `Ctrl+A` for visible filtered rows) to kill/unkill together. Whitelist trusted devices via right-click menu or `DeviceWindow` to protect them from `Kill` / `Kill All` (**blue** row highlight).
+- **Opt-in Auto-Kill for New Hosts & Online/Offline Timer**: Automatically block newly discovered non-whitelisted devices (**Settings → Auto-kill newly discovered devices**), and schedule per-device countdown timers (**Block for / Allow for**) inside `DeviceWindow`.
 - Live background device discovery (passively adds newly appearing devices via ARP, NDP, and DHCP without waiting for a manual scan).
 - Enhanced **URL / Traffic Watcher**:
   - MAC-based capture capturing both IPv4 and rotating IPv6 privacy addresses.

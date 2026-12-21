@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QPushButton,
+    QSpinBox,
     QTableWidgetItem,
     QWidget,
 )
@@ -328,6 +329,35 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         throttle_layout.addWidget(self.btnStopThrottle, 3, 1)
         throttle_layout.addWidget(self.lblThrottleStatus, 4, 0, 1, 2)
         self.gridLayout.addWidget(self.groupThrottle, 4, 0, 1, 1)
+
+        # Place Online/Offline Timer beside Watcher at row 0 of the right panel
+        self.groupTimer = QGroupBox("Online / Offline Timer", parent=self.centralwidget)
+        timer_layout = QHBoxLayout(self.groupTimer)
+        timer_layout.setContentsMargins(6, 4, 6, 4)
+        self.comboTimerMode = QComboBox(parent=self.groupTimer)
+        self.comboTimerMode.addItem("Block for", "block")
+        self.comboTimerMode.addItem("Allow for", "allow")
+        self.spinTimerMinutes = QSpinBox(parent=self.groupTimer)
+        self.spinTimerMinutes.setRange(1, 1440)
+        self.spinTimerMinutes.setValue(30)
+        self.spinTimerMinutes.setSuffix(" min")
+        self.btnStartTimer = QPushButton("Start", parent=self.groupTimer)
+        self.btnCancelTimer = QPushButton("Cancel", parent=self.groupTimer)
+        self.btnCancelTimer.setEnabled(False)
+        self.lblTimerStatus = QLabel("No active timer", parent=self.groupTimer)
+        self.btnStartTimer.clicked.connect(self._on_start_timer)
+        self.btnCancelTimer.clicked.connect(self._on_cancel_timer)
+        timer_layout.addWidget(self.comboTimerMode)
+        timer_layout.addWidget(self.spinTimerMinutes)
+        timer_layout.addWidget(self.btnStartTimer)
+        timer_layout.addWidget(self.btnCancelTimer)
+        timer_layout.addWidget(self.lblTimerStatus)
+
+        top_bar = QHBoxLayout()
+        self.gridLayout_2.removeWidget(self.groupBox_4)
+        top_bar.addWidget(self.groupBox_4)
+        top_bar.addWidget(self.groupTimer, 1)
+        self.gridLayout_2.addLayout(top_bar, 0, 0, 1, 1)
 
         # Live traffic graph between Watcher controls and URL table
         self.groupTrafficGraph = QGroupBox("Live Traffic (Down / Up)", parent=self.centralwidget)
@@ -721,6 +751,41 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
             self.elmocut.showDevices()
             self.elmocut.log(f'Removed limit for {self.device.ip}', 'lime')
 
+    def _on_start_timer(self):
+        if self.device is None:
+            return
+        action = self.comboTimerMode.currentData() or 'block'
+        minutes = self.spinTimerMinutes.value()
+        if action == 'block' and self.elmocut.is_whitelisted(self.device.mac):
+            MsgType.WARN(
+                self,
+                'Device is Whitelisted!',
+                'Remove this device from the whitelist before starting a block timer.'
+            )
+            return
+        self.elmocut.start_device_timer(self.device, action, minutes * 60)
+        self.refresh_timer_ui()
+
+    def _on_cancel_timer(self):
+        if self.device is None:
+            return
+        self.elmocut.cancel_device_timer(self.device.mac)
+        self.refresh_timer_ui()
+
+    def refresh_timer_ui(self):
+        if self.device is None:
+            return
+        entry = self.elmocut.device_timers.get(self.device.mac.upper())
+        if entry is None:
+            self.btnCancelTimer.setEnabled(False)
+            self.lblTimerStatus.setText("No active timer")
+            return
+        rem = max(0, int(entry['remaining']))
+        mins, secs = divmod(rem, 60)
+        label = "Blocking" if entry['action'] == 'block' else "Allowing"
+        self.btnCancelTimer.setEnabled(True)
+        self.lblTimerStatus.setText(f"{label} — {mins:02d}:{secs:02d}")
+
     def _on_whitelist_toggled(self, checked):
         if self.device is None:
             return
@@ -756,6 +821,7 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         self.chkWhitelist.blockSignals(True)
         self.chkWhitelist.setChecked(self.elmocut.is_whitelisted(device.mac))
         self.chkWhitelist.blockSignals(False)
+        self.refresh_timer_ui()
         if is_watching:
             if not self._traffic_timer.isActive():
                 self._traffic_timer.start()
