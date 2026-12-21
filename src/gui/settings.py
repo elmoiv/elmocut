@@ -35,6 +35,10 @@ def _get_autostart_command():
     if getattr(sys, 'frozen', False):
         return shlex.quote(sys.executable)
     script_path = os.path.abspath(sys.argv[0])
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+    run_linux = os.path.join(repo_root, 'run_linux.sh')
+    if os.path.isfile(run_linux) and os.access(run_linux, os.X_OK):
+        return shlex.quote(run_linux)
     return f'{shlex.quote(sys.executable)} {shlex.quote(script_path)}'
 
 

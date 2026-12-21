@@ -54,13 +54,17 @@ has_caps() {
 
 if [[ "$EUID" -ne 0 && "$NO_ELEVATE" -eq 0 ]] && ! has_caps; then
     ENV_VARS=()
-    for var in DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS QT_QPA_PLATFORM XDG_CONFIG_HOME ELMOCUT_CONFIG_DIR; do
+    for var in DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME XDG_CURRENT_DESKTOP XDG_CONFIG_HOME ELMOCUT_CONFIG_DIR; do
         if [[ -n "${!var:-}" ]]; then
             ENV_VARS+=("${var}=${!var}")
         fi
     done
 
-    if command -v sudo >/dev/null 2>&1; then
+    # Without an interactive TTY (e.g. desktop launcher / autostart), prefer pkexec
+    if [[ ! -t 0 ]] && command -v pkexec >/dev/null 2>&1; then
+        echo "Launching elmoCut with root privileges via pkexec..."
+        exec pkexec env "${ENV_VARS[@]}" "$PYTHON" "$SCRIPT_DIR/src/elmocut.py" "${APP_ARGS[@]}"
+    elif command -v sudo >/dev/null 2>&1; then
         echo "Launching elmoCut with root privileges via sudo..."
         exec sudo -E env "${ENV_VARS[@]}" "$PYTHON" "$SCRIPT_DIR/src/elmocut.py" "${APP_ARGS[@]}"
     elif command -v pkexec >/dev/null 2>&1; then

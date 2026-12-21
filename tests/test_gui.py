@@ -344,6 +344,32 @@ def test_main_window_live_device_filter(qapp, isolate_settings):
     win.tray_icon.hide()
 
 
+def test_close_event_minimize_with_and_without_tray(qapp, isolate_settings):
+    win, _ = _make_gui(qapp)
+    win.minimize = True
+
+    # Case 1: Tray available & visible -> hides to tray
+    with patch.object(win.tray_icon, 'isVisible', return_value=True), \
+         patch('gui.main.QSystemTrayIcon.isSystemTrayAvailable', return_value=True), \
+         patch.object(win, 'hide_all') as mock_hide, \
+         patch('gui.main.force_close') as mock_fc:
+        win.close()
+    mock_hide.assert_called_once()
+    mock_fc.assert_not_called()
+
+    # Case 2: Tray unavailable (e.g. sudo on Wayland) -> minimizes to taskbar instead of closing
+    with patch.object(win.tray_icon, 'isVisible', return_value=False), \
+         patch('gui.main.QSystemTrayIcon.isSystemTrayAvailable', return_value=False), \
+         patch.object(win, 'showMinimized') as mock_min, \
+         patch('gui.main.QMessageBox.information') as mock_info, \
+         patch('gui.main.force_close') as mock_fc:
+        win.close()
+    mock_min.assert_called_once()
+    mock_info.assert_not_called()
+    mock_fc.assert_not_called()
+    win.tray_icon.hide()
+
+
 def test_close_event_full_shutdown_without_sigterm(qapp, isolate_settings):
     win, _ = _make_gui(qapp)
     win.minimize = False

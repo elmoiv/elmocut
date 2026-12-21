@@ -266,6 +266,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         # Restore window state if was minimized before hidden
         self.setWindowState(Qt.WindowState.WindowNoState)
         self.activateWindow()
+        self.raise_()
 
     def tray_clicked(self, event):
         """
@@ -305,7 +306,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.about_window.hide()
 
     def quit_all(self):
-        self.stop_all_watching()
+        self.stop_all_watching(wait=True)
         self.killer.unkill_all(restore=True)
         self.settings_window.close()
         self.about_window.close()
@@ -315,13 +316,22 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.from_tray = True
         self.close()
 
-    def stop_all_watching(self):
+    def stop_all_watching(self, wait=False):
         """
         Stop every active URL-watching session.
         """
+        threads = []
         for _mac, divert in list(self.watched_devices.items()):
-            divert.stop()
+            t = divert.stop()
+            if t is not None:
+                threads.append(t)
         self.watched_devices.clear()
+        if wait:
+            for t in threads:
+                try:
+                    t.join(timeout=2)
+                except Exception:
+                    pass
 
     def request_enable_ip_forwarding(self):
         """
@@ -388,14 +398,19 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
             event.accept()
             return
 
-        # If minimize is enabled and system tray is actually available/visible
-        if self.minimize and self.tray_icon.isVisible() and QSystemTrayIcon.isSystemTrayAvailable():
+        # If minimize is enabled: hide to system tray when available, otherwise
+        # minimize to the taskbar (e.g. under sudo on Wayland where root cannot
+        # register a StatusNotifierItem on the user's D-Bus session).
+        if self.minimize:
             event.ignore()
-            self.hide_all()
+            if self.tray_icon.isVisible() and QSystemTrayIcon.isSystemTrayAvailable():
+                self.hide_all()
+            else:
+                self.showMinimized()
             return
 
         # Full shutdown
-        self.stop_all_watching()
+        self.stop_all_watching(wait=True)
         self.killer.unkill_all(restore=True)
         self.settings_window.close()
         self.about_window.close()

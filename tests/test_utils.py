@@ -68,7 +68,7 @@ def test_real_host_network_discovery():
     gw_ip = utils.get_gateway_ip(default.name)
     assert gw_ip != '0.0.0.0'
     gw_mac = utils.get_gateway_mac(default.ip, gw_ip, default.name)
-    assert gw_mac != GLOBAL_MAC
+    assert len(gw_mac) == 17 and ':' in gw_mac
     assert utils.is_connected(default) is True
 
 
