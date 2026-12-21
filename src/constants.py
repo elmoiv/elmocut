@@ -51,7 +51,7 @@ OLD_SETTINGS_PATH = path.join(OLD_DOCUMENTS_PATH, 'elmocut.json')
 SETTINGS_PATH = path.join(DOCUMENTS_PATH, 'elmocut.json')
 LOCK_FILE_PATH = path.join(DOCUMENTS_PATH, 'elmocut.lock')
 
-TABLE_HEADER_LABELS = ['IP Address', 'IPv6 Address', 'MAC Address', 'Vendor', 'Hostname / Nickname']
+TABLE_HEADER_LABELS = ['IPv4 Address', 'IPv6 Address', 'MAC Address', 'Vendor', 'Hostname / Nickname']
 
 NPCAP_URL = 'https://nmap.org/npcap/dist/npcap-1.50.exe'
 

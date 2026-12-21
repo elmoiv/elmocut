@@ -203,6 +203,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.tableScan.horizontalHeader().setDefaultAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
+        self.tableScan.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.tableScan.setHorizontalScrollMode(self.tableScan.ScrollMode.ScrollPerPixel)
         self.tableScan.setShowGrid(False)
         install_table_copy(
             self.tableScan,
@@ -451,21 +453,38 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
     def auto_size_columns(self):
         """
         Size each table column to fit its contents (with padding) once after
-        the first scan, leaving all columns user-resizable afterwards.
+        the first scan, fitting within the viewport while remaining user-resizable.
         """
         col_count = len(TABLE_HEADER_LABELS)
         self.tableScan.resizeColumnsToContents()
-        total = 0
-        for i in range(col_count):
-            w = min(420, max(90, self.tableScan.columnWidth(i) + 24))
-            self.tableScan.setColumnWidth(i, w)
-            total += w
-
+        widths = [
+            min(420, max(90, self.tableScan.columnWidth(i) + 24))
+            for i in range(col_count)
+        ]
         avail = self.tableScan.viewport().width()
+        total = sum(widths)
+
+        if avail >= 600 and total > avail and col_count > 0:
+            # Shrink wide columns first so all columns fit cleanly without horizontal cut-off
+            excess = total - avail
+            flex_indices = sorted(range(col_count), key=lambda idx: widths[idx], reverse=True)
+            for idx in flex_indices:
+                if excess <= 0:
+                    break
+                reducible = max(0, widths[idx] - 110)
+                cut = min(reducible, excess)
+                widths[idx] -= cut
+                excess -= cut
+            total = sum(widths)
+
+        for i, w in enumerate(widths):
+            self.tableScan.setColumnWidth(i, w)
+
         if avail > total and col_count > 0:
             # Give remaining space to the last column (Hostname / Nickname)
             last = col_count - 1
-            self.tableScan.setColumnWidth(last, self.tableScan.columnWidth(last) + (avail - total))
+            self.tableScan.setColumnWidth(last, widths[last] + (avail - total))
+        self.tableScan.horizontalScrollBar().setValue(0)
 
     def closeEvent(self, event):
         """
@@ -666,6 +685,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
         # Show selected cell data
         self.lblcenter.setText('Nothing Selected')
+        self.tableScan.horizontalScrollBar().setValue(0)
         if hasattr(self, 'txtSearch') and self.txtSearch.text().strip():
             self.filterDevices(self.txtSearch.text())
 
