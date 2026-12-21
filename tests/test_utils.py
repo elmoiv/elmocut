@@ -117,8 +117,24 @@ def test_get_gateway_mac_handles_missing_and_fallback():
     # Total miss falls back to GLOBAL_MAC
     with patch('tools.utils.terminal', return_value=''), \
          patch('tools.utils._parse_proc_arp_mac', return_value=None), \
+         patch('tools.utils.get_gateway_ipv6', return_value=None), \
          patch('tools.utils.getmacbyip', side_effect=PermissionError('no cap')):
         assert utils.get_gateway_mac('192.168.1.5', '192.168.1.1', 'eth0') == GLOBAL_MAC
+
+    # IPv6 neighbor cache fallback recovers router MAC when IPv4 ARP is missing
+    def fake_term_v6_gw(cmd, **kwargs):
+        if '-6 neigh' in cmd:
+            return (
+                'fe80::1 lladdr aa:bb:cc:00:00:99 router STALE\n'
+                'fe80::2 lladdr d4:24:dd:0e:c9:2b router REACHABLE\n'
+            )
+        return ''
+
+    with patch('tools.utils.terminal', side_effect=fake_term_v6_gw), \
+         patch('tools.utils._parse_proc_arp_mac', return_value=None), \
+         patch('tools.utils.get_gateway_ipv6', return_value='fe80::2'), \
+         patch('tools.utils.getmacbyip', side_effect=PermissionError('no cap')):
+        assert utils.get_gateway_mac('192.168.1.5', '192.168.1.1', 'eth0') == 'D4:24:DD:0E:C9:2B'
 
 
 def test_is_connected_offline_and_null():

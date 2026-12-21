@@ -1074,6 +1074,22 @@ def get_gateway_mac(iface_ip, router_ip, iface_name=None):
     except Exception:
         pass
 
+    # Step 5: IPv6 neighbor cache fallback (entries tagged `router`)
+    v6_neigh_cmd = f'{shlex.quote(ip_cmd)} -6 neigh show'
+    if iface_name and iface_name != 'NULL':
+        v6_neigh_cmd += f' dev {shlex.quote(iface_name)}'
+    v6_entries = _parse_ipv6_neigh_output(terminal(v6_neigh_cmd, quiet=True))
+    gw_v6 = get_gateway_ipv6(iface_name)
+    fallback_router_mac = None
+    for ip6, mac, is_router in v6_entries:
+        if is_router:
+            if gw_v6 and ip6 == gw_v6:
+                return mac
+            if fallback_router_mac is None:
+                fallback_router_mac = mac
+    if fallback_router_mac:
+        return fallback_router_mac
+
     return GLOBAL_MAC
 
 
