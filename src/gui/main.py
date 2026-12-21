@@ -482,7 +482,10 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
     def fillTableRow(self, row, device):
         if device.admin:
-            colors = ['#00ff00', '#000000']
+            if device.type == DeviceType.ROUTER:
+                colors = ['#9b59b6', '#ffffff']
+            else:
+                colors = ['#00ff00', '#000000']
         elif device.mac in self.watched_devices:
             colors = ['#ffff00', '#000000']
         elif device.mac in self.killer.killed:

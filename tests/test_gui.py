@@ -74,8 +74,10 @@ def test_show_devices_colors_and_clamped_counts(qapp, isolate_settings):
     assert win.tableScan.item(1, 5).text() == 'parrot'
     assert win.tableScan.item(2, 5).text() == 'my-desktop.lan'
     assert win.tableScan.item(3, 5).text() == 'livingroom-tv'
-    assert win.tableScan.item(0, 0).background().color() == QColor('#00ff00')
+    assert win.tableScan.item(0, 0).background().color() == QColor('#9b59b6')
+    assert win.tableScan.item(0, 0).foreground().color() == QColor('#ffffff')
     assert win.tableScan.item(1, 0).background().color() == QColor('#00ff00')
+    assert win.tableScan.item(1, 0).foreground().color() == QColor('#000000')
     assert win.tableScan.item(2, 0).background().color() == QColor('#ff0000')
     assert win.tableScan.item(3, 0).background().color() == QColor('#ffff00')
     win.tray_icon.hide()
