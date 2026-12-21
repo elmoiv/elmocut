@@ -325,6 +325,36 @@ def test_start_and_stop_restores_arp_and_signals_callback():
     assert any(p[ARP].hwsrc.upper() == d.victim_mac and p[ARP].psrc == d.victim_ip for p in restore_packets)
 
 
+def test_diverter_traffic_byte_accounting_and_filter():
+    d = ElmoDivert(
+        victim_ip='192.168.1.20',
+        gateway_ip='192.168.1.1',
+        interface='wlp2s0',
+        victim_mac='11:22:33:44:55:66',
+        router_mac='AA:BB:CC:DD:EE:01',
+        my_mac='84:C5:A6:3A:F7:14',
+        capture_all_traffic=True,
+    )
+    assert d._build_capture_filter() == 'ether host 11:22:33:44:55:66'
+
+    # Incoming upload from victim -> my_mac (counted once as TX)
+    ul_in = Ether(src='11:22:33:44:55:66', dst='84:C5:A6:3A:F7:14') / IP(src='192.168.1.20', dst='1.1.1.1') / UDP(dport=9000) / Raw(load=b'u' * 100)
+    # Twin forwarded upload my_mac -> router_mac (ignored)
+    ul_fwd = Ether(src='84:C5:A6:3A:F7:14', dst='AA:BB:CC:DD:EE:01') / IP(src='192.168.1.20', dst='1.1.1.1') / UDP(dport=9000) / Raw(load=b'u' * 100)
+    # Incoming download router_mac -> my_mac (ignored; counted on forwarded frame to victim)
+    dl_in = Ether(src='AA:BB:CC:DD:EE:01', dst='84:C5:A6:3A:F7:14') / IP(src='1.1.1.1', dst='192.168.1.20') / UDP(sport=9000) / Raw(load=b'd' * 200)
+    # Forwarded download my_mac -> victim (counted once as RX)
+    dl_fwd = Ether(src='84:C5:A6:3A:F7:14', dst='11:22:33:44:55:66') / IP(src='1.1.1.1', dst='192.168.1.20') / UDP(sport=9000) / Raw(load=b'd' * 200)
+
+    for pkt in (ul_in, ul_fwd, dl_in, dl_fwd):
+        d._process_packet(pkt)
+
+    rx, tx = d.get_and_reset_traffic_bytes()
+    assert rx == len(dl_fwd)
+    assert tx == len(ul_in)
+    assert d.get_and_reset_traffic_bytes() == (0, 0)
+
+
 def _encode_varint(value: int) -> bytes:
     if value < 64:
         return bytes([value])

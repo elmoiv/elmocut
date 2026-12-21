@@ -1,6 +1,7 @@
+from collections import deque
 import csv
 from datetime import datetime
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -13,8 +14,9 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QPushButton,
     QTableWidgetItem,
+    QWidget,
 )
-from PyQt6.QtGui import QPalette, QColor
+from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPalette, QPen
 
 from constants import IS_LINUX
 from networking.nicknames import Nicknames
@@ -23,6 +25,127 @@ from networking.limiter import BandwidthLimiter
 from tools.qtools import MsgType, clickable, copy_to_clipboard, install_table_copy
 from ui.ui_device import Ui_MainWindow
 from models.device import Device
+
+
+class TrafficGraphWidget(QWidget):
+    """Lightweight real-time Download / Upload speed graph (60-second rolling window)."""
+
+    def __init__(self, parent=None, history_len=60):
+        super().__init__(parent)
+        self.history_len = history_len
+        self.dl_samples = deque([0.0] * history_len, maxlen=history_len)
+        self.ul_samples = deque([0.0] * history_len, maxlen=history_len)
+        self._current_dl = 0.0
+        self._current_ul = 0.0
+        self.setMinimumHeight(105)
+        self.setMaximumHeight(130)
+
+    @staticmethod
+    def _format_speed(bps: float) -> str:
+        bits_per_sec = bps * 8.0
+        if bits_per_sec >= 1_000_000:
+            return f"{bits_per_sec / 1_000_000:.2f} Mbit/s"
+        if bits_per_sec >= 1_000:
+            return f"{bits_per_sec / 1_000:.1f} kbit/s"
+        return f"{int(bits_per_sec)} bit/s"
+
+    def add_sample(self, dl_bytes_per_sec: float, ul_bytes_per_sec: float):
+        dl = max(0.0, float(dl_bytes_per_sec))
+        ul = max(0.0, float(ul_bytes_per_sec))
+        self._current_dl = dl
+        self._current_ul = ul
+        self.dl_samples.append(dl)
+        self.ul_samples.append(ul)
+        self.update()
+
+    def clear(self):
+        self.dl_samples = deque([0.0] * self.history_len, maxlen=self.history_len)
+        self.ul_samples = deque([0.0] * self.history_len, maxlen=self.history_len)
+        self._current_dl = 0.0
+        self._current_ul = 0.0
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        rect = self.rect().adjusted(4, 4, -4, -4)
+        is_dark = self.palette().color(QPalette.ColorRole.Window).lightness() < 128
+
+        bg_color = QColor('#161b22' if is_dark else '#f6f8fa')
+        grid_color = QColor('#30363d' if is_dark else '#d0d7de')
+        text_color = QColor('#c9d1d9' if is_dark else '#24292f')
+        dl_color = QColor('#3fb950' if is_dark else '#1a7f37')
+        ul_color = QColor('#58a6ff' if is_dark else '#0969da')
+
+        painter.fillRect(rect, bg_color)
+        painter.setPen(QPen(grid_color, 1))
+        painter.drawRect(rect)
+
+        top_pad = 22
+        plot_rect = rect.adjusted(6, top_pad, -6, -6)
+        if plot_rect.width() <= 10 or plot_rect.height() <= 10:
+            return
+
+        # Horizontal grid lines (25%, 50%, 75%)
+        grid_pen = QPen(grid_color, 1, Qt.PenStyle.DotLine)
+        painter.setPen(grid_pen)
+        for frac in (0.25, 0.5, 0.75):
+            y = plot_rect.bottom() - frac * plot_rect.height()
+            painter.drawLine(QPointF(plot_rect.left(), y), QPointF(plot_rect.right(), y))
+
+        peak = max(max(self.dl_samples, default=0.0), max(self.ul_samples, default=0.0), 12500.0)  # min 100 kbit/s
+
+        def _draw_series(samples, line_col):
+            n = len(samples)
+            if n < 2:
+                return
+            step_x = plot_rect.width() / (n - 1)
+            line_path = QPainterPath()
+            fill_path = QPainterPath()
+            for idx, val in enumerate(samples):
+                x = plot_rect.left() + idx * step_x
+                ratio = min(1.0, max(0.0, val / peak))
+                y = plot_rect.bottom() - ratio * plot_rect.height()
+                if idx == 0:
+                    line_path.moveTo(x, y)
+                    fill_path.moveTo(x, plot_rect.bottom())
+                    fill_path.lineTo(x, y)
+                else:
+                    line_path.lineTo(x, y)
+                    fill_path.lineTo(x, y)
+            fill_path.lineTo(plot_rect.right(), plot_rect.bottom())
+            fill_path.closeSubpath()
+
+            fill_col = QColor(line_col)
+            fill_col.setAlpha(45)
+            painter.fillPath(fill_path, fill_col)
+            painter.setPen(QPen(line_col, 2))
+            painter.drawPath(line_path)
+
+        _draw_series(self.dl_samples, dl_color)
+        _draw_series(self.ul_samples, ul_color)
+
+        # Header legend & live speed readout
+        font = QFont()
+        font.setPointSize(9)
+        font.setBold(True)
+        painter.setFont(font)
+
+        header_y = rect.top() + 15
+        painter.setPen(dl_color)
+        dl_text = f"↓ DL: {self._format_speed(self._current_dl)}"
+        painter.drawText(rect.left() + 8, header_y, dl_text)
+
+        painter.setPen(ul_color)
+        ul_text = f"↑ UL: {self._format_speed(self._current_ul)}"
+        painter.drawText(rect.left() + 165, header_y, ul_text)
+
+        painter.setPen(text_color)
+        font.setBold(False)
+        painter.setFont(font)
+        peak_text = f"Scale: {self._format_speed(peak)}"
+        painter.drawText(rect.right() - 145, header_y, peak_text)
 
 
 class DeviceWindow(QMainWindow, Ui_MainWindow):
@@ -145,6 +268,21 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         throttle_layout.addWidget(self.lblThrottleStatus, 4, 0, 1, 2)
         self.gridLayout.addWidget(self.groupThrottle, 3, 0, 1, 1)
 
+        # Live traffic graph between Watcher controls and URL table
+        self.groupTrafficGraph = QGroupBox("Live Traffic (Download / Upload)", parent=self.centralwidget)
+        graph_layout = QGridLayout(self.groupTrafficGraph)
+        graph_layout.setContentsMargins(6, 6, 6, 6)
+        self.trafficGraph = TrafficGraphWidget(parent=self.groupTrafficGraph)
+        graph_layout.addWidget(self.trafficGraph, 0, 0)
+
+        self.gridLayout_2.removeWidget(self.groupBox_5)
+        self.gridLayout_2.addWidget(self.groupTrafficGraph, 1, 0, 1, 1)
+        self.gridLayout_2.addWidget(self.groupBox_5, 2, 0, 1, 1)
+
+        self._traffic_timer = QTimer(self)
+        self._traffic_timer.setInterval(1000)
+        self._traffic_timer.timeout.connect(self._poll_traffic_stats)
+
         self.url_captured.connect(self._handle_device_watched)
 
     def _update_stats_label(self):
@@ -253,11 +391,14 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
             interface=self.elmocut.scanner.iface.name,
             victim_ipv6_addrs=self.device.ipv6_addrs,
             gateway_ipv6_addrs=self.elmocut.scanner.router_ipv6_addrs,
-            callback=self.on_device_watched
+            callback=self.on_device_watched,
+            capture_all_traffic=True,
         )
 
+        self.trafficGraph.clear()
         self.elmocut.watched_devices[self.device.mac] = divert
         divert.start()
+        self._traffic_timer.start()
         self.elmocut.showDevices()
         self.hide()
         self.show()
@@ -283,11 +424,22 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
             return QColor('#bc8cff' if is_dark else '#6f42c1')
         return QColor('#8b949e' if is_dark else '#57606a')
 
+    def _poll_traffic_stats(self):
+        if not self.device:
+            return
+        divert = self.elmocut.watched_devices.get(self.device.mac)
+        if divert is None:
+            self._traffic_timer.stop()
+            return
+        rx_bytes, tx_bytes = divert.get_and_reset_traffic_bytes()
+        self.trafficGraph.add_sample(rx_bytes, tx_bytes)
+
     def _handle_device_watched(self, hostname, protocol):
         """
         Main-thread slot that updates DeviceWindow widgets safely.
         """
         if hostname is None and protocol is None:
+            self._traffic_timer.stop()
             self.btnStopWatch.setEnabled(False)
             self.btnStartWatch.setEnabled(True)
             return
@@ -344,6 +496,7 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
             copy_to_clipboard(item.text())
 
     def stop_watching(self):
+        self._traffic_timer.stop()
         self.btnStopWatch.setEnabled(False)
         if self.device and self.device.mac in self.elmocut.watched_devices:
             divert = self.elmocut.watched_devices[self.device.mac]
@@ -508,6 +661,11 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         is_watching = device.mac in self.elmocut.watched_devices
         self.btnStartWatch.setEnabled(not is_watching)
         self.btnStopWatch.setEnabled(is_watching)
+        if is_watching:
+            if not self._traffic_timer.isActive():
+                self._traffic_timer.start()
+        else:
+            self._traffic_timer.stop()
 
         unit_name, factor, _step, _max = self._unit_info()
         limiter = self.elmocut.throttled_devices.get(device.mac)

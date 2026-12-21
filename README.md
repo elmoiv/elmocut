@@ -120,7 +120,7 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
   - Explicit **IPv4 / IPv6 labels** and DNS query types (`DNS (IPv4 · A)`, `DNS (IPv6 · AAAA)`, `HTTPS (IPv4)`, `HTTPS (IPv6)`, `QUIC (IPv4)`, `QUIC (IPv6)`, `HTTP (IPv4)`, `DoT (IPv6)`, etc.).
   - Passive **QUIC / HTTP/3 Initial SNI extraction** (UDP 443, RFC 9001 v1 & RFC 9369 v2) without MITM or certificates.
   - Multi-segment TLS ClientHello reassembly (supports post-quantum ML-KEM/Kyber ClientHellos on modern iOS/macOS).
-  - Live filter bar, IPv4/IPv6/DNS/HTTPS/QUIC counters, Clear button, and CSV export.
+  - Live filter bar, IPv4/IPv6/DNS/HTTPS/QUIC counters, **real-time Download/Upload speed graph**, Clear button, and CSV export.
   - Every field in both tables and the device window is copyable (single-click, `Ctrl+C`, right-click Copy Cell / Copy Row).
 - Switch between available network interfaces.
 - Re-kill devices that changed their IP during block.

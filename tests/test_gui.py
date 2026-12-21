@@ -267,6 +267,18 @@ def test_device_window_nickname_and_thread_safe_callback(qapp, isolate_settings)
     copy_to_clipboard(dev_win.lblMAC.text())
     assert QApplication.clipboard().text() == devices[2].mac
 
+    # Live traffic graph polls active watcher bytes and renders without errors
+    fake_divert = MagicMock()
+    fake_divert.get_and_reset_traffic_bytes.return_value = (250_000, 50_000)
+    win.watched_devices[devices[2].mac] = fake_divert
+    dev_win._poll_traffic_stats()
+    assert dev_win.trafficGraph.dl_samples[-1] == 250_000.0
+    assert dev_win.trafficGraph.ul_samples[-1] == 50_000.0
+    assert '2.00 Mbit/s' == dev_win.trafficGraph._format_speed(250_000)
+    dev_win.trafficGraph.repaint()
+    qapp.processEvents()
+    win.watched_devices.pop(devices[2].mac, None)
+
     # Close event hides instead of destroying
     dev_win.show()
     dev_win.close()

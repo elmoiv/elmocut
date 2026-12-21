@@ -151,7 +151,8 @@ class ElmoDivert:
         my_ip: str = None,
         victim_ipv6_addrs: list[str] = None,
         gateway_ipv6_addrs: list[str] = None,
-        callback=None  # Callback(hostname: str | None, protocol: str | None) -> None
+        callback=None,  # Callback(hostname: str | None, protocol: str | None) -> None
+        capture_all_traffic: bool = False,
     ):
         self.victim_ip = victim_ip
         self.gateway_ip = gateway_ip
@@ -164,6 +165,7 @@ class ElmoDivert:
         self.victim_ipv6_addrs = list(victim_ipv6_addrs or [])
         self.gateway_ipv6_addrs = list(gateway_ipv6_addrs or [])
         self.callback = callback or (lambda h, p: None)
+        self.capture_all_traffic = bool(capture_all_traffic)
         self.kill_device = False
 
         # Runtime controls
@@ -182,6 +184,51 @@ class ElmoDivert:
         self._tls_buffers: dict[tuple, bytearray] = {}
         self._quic_buffers: dict[bytes, dict[int, bytes]] = {}
         self._recent_events: dict[tuple, float] = {}
+        self._traffic_lock = threading.Lock()
+        self._rx_bytes = 0
+        self._tx_bytes = 0
+
+    def get_and_reset_traffic_bytes(self) -> tuple[int, int]:
+        """Return (download_bytes, upload_bytes) accumulated since last call and reset."""
+        with self._traffic_lock:
+            rx, tx = self._rx_bytes, self._tx_bytes
+            self._rx_bytes = 0
+            self._tx_bytes = 0
+            return rx, tx
+
+    def _record_traffic(self, pkt):
+        """Count non-duplicated download/upload bytes for the watched device."""
+        pkt_len = len(pkt)
+        if pkt_len <= 0:
+            return
+        if pkt.haslayer(Ether) and self.victim_mac and self.my_mac:
+            eth_src = pkt[Ether].src.upper()
+            eth_dst = pkt[Ether].dst.upper()
+            v_mac = self.victim_mac.upper()
+            m_mac = self.my_mac.upper()
+            if eth_src == v_mac and eth_dst == m_mac:
+                with self._traffic_lock:
+                    self._tx_bytes += pkt_len
+                return
+            if eth_src == m_mac and eth_dst == v_mac:
+                with self._traffic_lock:
+                    self._rx_bytes += pkt_len
+                return
+            return
+
+        # L3 fallback (e.g. unit tests without Ethernet header)
+        ip_layer = pkt[IP] if pkt.haslayer(IP) else (pkt[IPv6] if pkt.haslayer(IPv6) else None)
+        if ip_layer is None:
+            return
+        src, dst = ip_layer.src, ip_layer.dst
+        is_victim_src = (src == self.victim_ip) or (src in self.victim_ipv6_addrs)
+        is_victim_dst = (dst == self.victim_ip) or (dst in self.victim_ipv6_addrs)
+        if is_victim_src and not is_victim_dst:
+            with self._traffic_lock:
+                self._tx_bytes += pkt_len
+        elif is_victim_dst and not is_victim_src:
+            with self._traffic_lock:
+                self._rx_bytes += pkt_len
 
     # ====================== IP FORWARDING (DUAL-STACK) ======================
 
@@ -644,6 +691,8 @@ class ElmoDivert:
         if self._stop_event.is_set():
             return
 
+        self._record_traffic(pkt)
+
         hostname = None
         protocol = "UNKNOWN"
 
@@ -753,7 +802,11 @@ class ElmoDivert:
         addresses are captured seamlessly.
         """
         if self.victim_mac and self.victim_mac.upper() != 'FF:FF:FF:FF:FF:FF':
+            if self.capture_all_traffic:
+                return f"ether host {self.victim_mac.lower()}"
             return f"ether host {self.victim_mac.lower()} and (port 53 or port 443 or port 80 or port 853)"
+        if self.capture_all_traffic:
+            return f"host {self.victim_ip}"
         return f"host {self.victim_ip} and (port 53 or port 443 or port 80 or port 853)"
 
     def _capture_worker(self):
