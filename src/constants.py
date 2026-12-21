@@ -94,4 +94,4 @@ else:
     CMD_ARP_CACHE_FLUSH = 'ip -4 neigh flush dev {}'.format
     CMD_ARP_CACHE_FLUSH_NEW = 'ip -4 neigh flush all'
 
-VERSION = '1.1.1'
+VERSION = '1.2.0'
