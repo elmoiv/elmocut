@@ -32,30 +32,36 @@ def test_kill_sends_unicast_broadcast_and_router_packets():
 
     def fake_sendp(pkt, iface=None, verbose=0):
         sent.append((pkt, iface))
-        if len(sent) >= 3:
+        if len(sent) >= 4:
             k.killed.pop(v.mac, None)
 
     with patch('networking.killer.sendp', side_effect=fake_sendp):
         t = k.kill(v, wait_after=0.01)
         t.join(timeout=2)
 
-    assert len(sent) == 3
+    assert len(sent) == 4
     assert all(iface == 'wlp2s0' for _, iface in sent)
+    assert all(p[Ether].dst.upper() != GLOBAL_MAC for p, _ in sent)
 
-    to_victim, to_victim_bcast, to_router = [p for p, _ in sent]
+    to_victim, to_victim_probe, to_router, to_router_probe = [p for p, _ in sent]
     assert to_victim[Ether].dst.upper() == v.mac
     assert to_victim[ARP].op == 2
     assert to_victim[ARP].psrc == k.router.ip
     assert to_victim[ARP].hwsrc.upper() == k.iface.mac
 
-    assert to_victim_bcast[Ether].dst.upper() == GLOBAL_MAC
-    assert to_victim_bcast[ARP].op == 1
-    assert to_victim_bcast[ARP].pdst == v.ip
+    assert to_victim_probe[Ether].dst.upper() == v.mac
+    assert to_victim_probe[ARP].op == 1
+    assert to_victim_probe[ARP].pdst == v.ip
 
     assert to_router[Ether].dst.upper() == k.router.mac
     assert to_router[ARP].op == 2
     assert to_router[ARP].psrc == v.ip
     assert to_router[ARP].hwsrc.upper() == k.iface.mac
+
+    assert to_router_probe[Ether].dst.upper() == k.router.mac
+    assert to_router_probe[ARP].op == 1
+    assert to_router_probe[ARP].psrc == v.ip
+    assert to_router_probe[ARP].pdst == k.router.ip
 
 
 def test_kill_guards_null_duplicate_and_permission_error():

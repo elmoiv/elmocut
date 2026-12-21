@@ -221,3 +221,28 @@ def test_single_instance_ipc_activates_existing_window(isolate_settings):
 
     ug.stop_instance_ipc_server()
     assert ug.notify_existing_instance(timeout=0.2) is False
+
+
+def test_repair_settings_fixes_wrong_value_types(isolate_settings):
+    isolate_settings['cfg_dir'].mkdir(parents=True, exist_ok=True)
+    isolate_settings['settings_path'].write_text(json.dumps({
+        'ip_forwarding': {},
+        'threads': 'bad',
+        'dark': 123,
+        'nicknames': [],
+        'count': True,
+    }), encoding='utf-8')
+    # get_settings protects immediately even before repair_settings runs
+    assert ug.get_settings('ip_forwarding') is False
+    assert ug.get_settings('threads') == 32
+    assert ug.get_settings('dark') is True
+    assert ug.get_settings('nicknames') == {}
+    assert ug.get_settings('count') == 254
+
+    ug.repair_settings()
+    repaired = ug.import_settings()
+    assert repaired['ip_forwarding'] is False
+    assert repaired['threads'] == 32
+    assert repaired['dark'] is True
+    assert repaired['nicknames'] == {}
+    assert repaired['count'] == 254
