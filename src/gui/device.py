@@ -71,7 +71,9 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
             gateway_ip=self.elmocut.scanner.router_ip,
             router_mac=self.elmocut.scanner.router_mac,
             my_mac=self.elmocut.scanner.my_mac,
-            interface=self.elmocut.scanner.iface.name
+            interface=self.elmocut.scanner.iface.name,
+            victim_ipv6_addrs=self.device.ipv6_addrs,
+            gateway_ipv6_addrs=self.elmocut.scanner.router_ipv6_addrs,
         )
         if not probe.is_same_segment():
             MsgType.WARN(
@@ -98,6 +100,8 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
             router_mac=self.elmocut.scanner.router_mac,
             my_mac=self.elmocut.scanner.my_mac,
             interface=self.elmocut.scanner.iface.name,
+            victim_ipv6_addrs=self.device.ipv6_addrs,
+            gateway_ipv6_addrs=self.elmocut.scanner.router_ipv6_addrs,
             callback=self.on_device_watched
         )
 
@@ -159,7 +163,8 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         else:
             display = device.ip
         self.setWindowTitle(f'elmoCut - {display} ({device.ip})')
-        self.lblIP.setText(device.ip)
+        self.lblIP.setText(device.ip if device.ip != '-' else device.ipv6)
+        self.lblIP.setToolTip(f'IPv4: {device.ip}\nIPv6: {device.ipv6}')
         self.lblMAC.setText(device.mac)
         if device.name != '-':
             self.txtNickname.setText(device.name)

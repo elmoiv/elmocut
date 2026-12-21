@@ -45,17 +45,17 @@ def test_is_ip_forwarding_enabled_real_and_mocked():
     assert isinstance(real, bool)
 
     # Both global and interface enabled -> True
-    with patch('networking.diverter._read_proc_file', side_effect=['1', '1']), \
+    with patch('networking.diverter._read_proc_file', side_effect=['1', '1', '1']), \
          patch('os.path.exists', return_value=True):
         assert ElmoDivert.is_ip_forwarding_enabled('wlp2s0') is True
 
     # Global enabled, interface disabled -> False
-    with patch('networking.diverter._read_proc_file', side_effect=['1', '0']), \
+    with patch('networking.diverter._read_proc_file', side_effect=['1', '0', '0']), \
          patch('os.path.exists', return_value=True):
         assert ElmoDivert.is_ip_forwarding_enabled('wlp2s0') is False
 
     # Global disabled -> False
-    with patch('networking.diverter._read_proc_file', side_effect=['0', '1']), \
+    with patch('networking.diverter._read_proc_file', side_effect=['0', '1', '0']), \
          patch('os.path.exists', return_value=True):
         assert ElmoDivert.is_ip_forwarding_enabled('wlp2s0') is False
 
@@ -68,6 +68,7 @@ def test_enable_and_disable_ip_forwarding_linux():
         return True
 
     with patch('networking.diverter._write_proc_file', side_effect=fake_write), \
+         patch('networking.diverter._ensure_forward_firewall_rule') as mock_fw, \
          patch('os.path.exists', return_value=True), \
          patch.object(ElmoDivert, 'is_ip_forwarding_enabled', return_value=True):
         ElmoDivert.enable_ip_forwarding('wlp2s0')
@@ -76,22 +77,67 @@ def test_enable_and_disable_ip_forwarding_linux():
     assert ('/proc/sys/net/ipv4/conf/wlp2s0/forwarding', '1') in writes
     assert ('/proc/sys/net/ipv4/conf/wlp2s0/send_redirects', '0') in writes
     assert ('/proc/sys/net/ipv4/conf/all/send_redirects', '0') in writes
+    assert ('/proc/sys/net/ipv6/conf/wlp2s0/accept_ra', '2') in writes
+    assert ('/proc/sys/net/ipv6/conf/all/forwarding', '1') in writes
+    assert ('/proc/sys/net/ipv6/conf/wlp2s0/forwarding', '1') in writes
+    mock_fw.assert_called_once_with('wlp2s0', allow=True)
 
     # Disable
     writes.clear()
     with patch('networking.diverter._write_proc_file', side_effect=fake_write), \
+         patch('networking.diverter._ensure_forward_firewall_rule') as mock_fw, \
          patch('os.path.exists', return_value=True):
         ElmoDivert.disable_ip_forwarding('wlp2s0')
     assert ('/proc/sys/net/ipv4/ip_forward', '0') in writes
     assert ('/proc/sys/net/ipv4/conf/wlp2s0/forwarding', '0') in writes
+    assert ('/proc/sys/net/ipv6/conf/all/forwarding', '0') in writes
+    assert ('/proc/sys/net/ipv6/conf/wlp2s0/forwarding', '0') in writes
+    mock_fw.assert_called_once_with('wlp2s0', allow=False)
 
     # sysctl fallback when /proc write fails
     with patch('networking.diverter._write_proc_file', return_value=False), \
+         patch('networking.diverter._ensure_forward_firewall_rule'), \
          patch('os.path.exists', return_value=False), \
          patch('subprocess.run') as mock_run, \
          patch.object(ElmoDivert, 'is_ip_forwarding_enabled', return_value=False):
         ElmoDivert.enable_ip_forwarding('wlp2s0')
         assert any('net.ipv4.ip_forward=1' in str(c) for c in mock_run.call_args_list)
+
+
+def test_ensure_forward_firewall_rule_iptables_and_ip6tables():
+    from types import SimpleNamespace
+    from networking.diverter import _ensure_forward_firewall_rule
+
+    # allow=True: -C returns 1 (missing) -> -I FORWARD 1 added for both iptables & ip6tables
+    calls = []
+
+    def fake_run_allow(cmd, **kwargs):
+        calls.append(cmd)
+        if '-C' in cmd:
+            return SimpleNamespace(returncode=1, stderr='')
+        return SimpleNamespace(returncode=0, stderr='')
+
+    with patch('subprocess.run', side_effect=fake_run_allow):
+        _ensure_forward_firewall_rule('wlp2s0', allow=True)
+    assert any('iptables' in c[0] and '-I' in c and 'FORWARD' in c for c in calls)
+    assert any('ip6tables' in c[0] and '-I' in c and 'FORWARD' in c for c in calls)
+
+    # allow=False: -C returns 0 once then 1 -> -D removes rule
+    calls.clear()
+    seen = {'iptables': 0, 'ip6tables': 0}
+
+    def fake_run_remove(cmd, **kwargs):
+        calls.append(cmd)
+        key = 'ip6tables' if 'ip6tables' in cmd[0] else 'iptables'
+        if '-C' in cmd:
+            seen[key] += 1
+            return SimpleNamespace(returncode=0 if seen[key] == 1 else 1, stderr='')
+        return SimpleNamespace(returncode=0, stderr='')
+
+    with patch('subprocess.run', side_effect=fake_run_remove):
+        _ensure_forward_firewall_rule('wlp2s0', allow=False)
+    assert any('iptables' in c[0] and '-D' in c and 'FORWARD' in c for c in calls)
+    assert any('ip6tables' in c[0] and '-D' in c and 'FORWARD' in c for c in calls)
 
 
 def test_build_arp_packets():
@@ -166,6 +212,46 @@ def test_process_packet_reassembles_split_tls_client_hello_and_dedups():
     d._process_packet(IP(src='192.168.1.20', dst='1.2.3.4') / TCP(sport=55556, dport=443) / Raw(load=hello))
 
     assert captured == [('iphone.example.com', 'HTTPS')]
+
+
+def test_ipv6_dual_stack_capture_filter_dns_and_split_tls():
+    from scapy.all import IPv6, UDP
+
+    captured = []
+    d = ElmoDivert(
+        victim_ip='192.168.1.20',
+        gateway_ip='192.168.1.1',
+        interface='wlp2s0',
+        victim_mac='11:22:33:44:55:66',
+        router_mac='AA:BB:CC:DD:EE:01',
+        my_mac='84:C5:A6:3A:F7:14',
+        victim_ipv6_addrs=['2a02::20', 'fe80::20'],
+        gateway_ipv6_addrs=['2a02::1', 'fe80::1'],
+        callback=lambda h, p: captured.append((h, p)),
+    )
+
+    # MAC-based BPF filter captures both IPv4 & rotating IPv6 privacy addresses
+    assert d._build_capture_filter() == 'ether host 11:22:33:44:55:66 and (port 53 or port 443 or port 80)'
+
+    # Dual-stack NDP spoof packets built
+    d._build_arp_packets()
+    assert len(d._ndp_packets) == 4
+
+    # IPv6 DNS query
+    dns6 = IPv6(src='2a02::20', dst='2a02::1') / UDP(dport=53) / DNS(rd=1, qd=DNSQR(qname='example.de.'))
+    d._process_packet(dns6)
+
+    # Split IPv6 TLS ClientHello
+    hello = _build_tls_client_hello('iphone-v6.example.de')
+    p1 = IPv6(src='2a02::20', dst='2606:2800:220:1:248:1893:25c8:1946') / TCP(sport=50001, dport=443) / Raw(load=hello[:45])
+    p2 = IPv6(src='2a02::20', dst='2606:2800:220:1:248:1893:25c8:1946') / TCP(sport=50001, dport=443) / Raw(load=hello[45:])
+    d._process_packet(p1)
+    d._process_packet(p2)
+
+    assert captured == [
+        ('example.de', 'DNS'),
+        ('iphone-v6.example.de', 'HTTPS'),
+    ]
 
 
 def test_start_and_stop_restores_arp_and_signals_callback():

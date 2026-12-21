@@ -12,14 +12,19 @@ from tools.utils import (
     _is_valid_ipv4,
     get_default_iface,
     get_gateway_ip,
+    get_gateway_ipv6,
+    get_gateway_ipv6_addrs,
     get_gateway_mac,
     get_hostname,
     get_iface_by_name,
+    get_ipv6_neighbors,
     get_my_ip,
+    get_my_ipv6,
     get_network_cidr,
     get_scan_networks,
     get_vendor,
     good_mac,
+    pick_preferred_ipv6,
     resolve_hostnames_batch,
     terminal,
     threaded,
@@ -45,8 +50,11 @@ class Scanner:
         self.old_ips = {}
         self.router = {}
         self.router_ip = '0.0.0.0'
+        self.router_ipv6 = None
+        self.router_ipv6_addrs = []
         self.router_mac = GLOBAL_MAC
         self.my_ip = '127.0.0.1'
+        self.my_ipv6_addrs = []
         self.my_mac = GLOBAL_MAC
         self.network = None
         self.scan_networks = []
@@ -75,15 +83,18 @@ class Scanner:
 
     def init(self):
         """
-        Initializing Scanner
+        Initializing Scanner (dual-stack IPv4 + IPv6)
         """
         self.iface = get_iface_by_name(self.iface.name)
         self.devices = []
 
         self.router_ip = get_gateway_ip(self.iface.name)
         self.router_mac = get_gateway_mac(self.iface.ip, self.router_ip, self.iface.name)
+        self.router_ipv6 = get_gateway_ipv6(self.iface.name)
+        self.router_ipv6_addrs = get_gateway_ipv6_addrs(self.iface.name, self.router_mac)
 
         self.my_ip = get_my_ip(self.iface.name)
+        self.my_ipv6_addrs = get_my_ipv6(self.iface.name)
         self.my_mac = good_mac(self.iface.mac)
 
         self.network = get_network_cidr(self.iface.name)
@@ -91,6 +102,21 @@ class Scanner:
 
         self.perfix = self.my_ip.rsplit(".", 1)[0]
         self.generate_ips()
+
+    def discover_ipv6_neighbors(self):
+        """
+        Wake link-local IPv6 hosts via all-nodes multicast ping (ff02::1)
+        and return {MAC: [sorted IPv6 addresses]}.
+        """
+        if not IS_LINUX or not self.iface or self.iface.name == 'NULL':
+            return {}
+        ping_cmd = _find_cmd('ping')
+        terminal(
+            f'{shlex.quote(ping_cmd)} -6 -c 1 -W 1 -I {shlex.quote(self.iface.name)} ff02::1',
+            decode=False,
+            quiet=True,
+        )
+        return get_ipv6_neighbors(self.iface.name)
 
     def _iter_arp_chunks(self):
         """Split scan_networks into /24 or smaller chunks suitable for arping."""
@@ -121,8 +147,6 @@ class Scanner:
             return
 
         arp_cmd = terminal(CMD_ARP_CACHE_FLUSH)
-        # terminal() returns None on CalledProcessError — treat that the
-        # same as the known "incorrect parameter" case and fall back.
         needs_fallback = arp_cmd is None or 'The parameter is incorrect' in arp_cmd
 
         if needs_fallback:
@@ -136,6 +160,8 @@ class Scanner:
         """
         self.me = Device(
             ip=self.my_ip,
+            ipv6=pick_preferred_ipv6(self.my_ipv6_addrs),
+            ipv6_addrs=self.my_ipv6_addrs,
             mac=self.my_mac,
             vendor=get_vendor(self.my_mac),
             dtype=DeviceType.OWNER,
@@ -150,24 +176,28 @@ class Scanner:
         """
         Get Gateway info and append to self.devices
         """
+        router_v6_host_ip = self.router_ip if self.router_ip != '0.0.0.0' else pick_preferred_ipv6(self.router_ipv6_addrs)
         self.router = Device(
             ip=self.router_ip,
+            ipv6=pick_preferred_ipv6(self.router_ipv6_addrs),
+            ipv6_addrs=self.router_ipv6_addrs,
             mac=self.router_mac,
             vendor=get_vendor(self.router_mac),
             dtype=DeviceType.ROUTER,
-            hostname=get_hostname(self.router_ip),
+            hostname=get_hostname(router_v6_host_ip),
             name='',
             admin=True
         )
 
         self.devices.insert(0, self.router)
 
-    def devices_appender(self, scan_result):
+    def devices_appender(self, scan_result, ipv6_by_mac=None):
         """
-        Append scan results to self.devices with full 32-bit IPv4 sorting
-        and parallel hostname resolution.
+        Append dual-stack scan results to self.devices with full 32-bit IPv4 sorting,
+        IPv6 correlation by MAC, IPv6-only device inclusion, and parallel hostnames.
         """
         nicknames = Nicknames()
+        ipv6_map = {good_mac(m): list(v) for m, v in (ipv6_by_mac or {}).items()}
 
         self.devices = []
         unique = []
@@ -185,11 +215,12 @@ class Scanner:
         )
 
         pending = []
+        seen_macs = set()
         for ip, mac in valid_entries:
             mac = good_mac(mac)
 
             # Skip me or router and duplicated devices
-            if ip in [self.router_ip, self.my_ip] or mac in unique:
+            if ip in [self.router_ip, self.my_ip] or mac in unique or mac in seen_macs:
                 continue
 
             # Update same device with new ip
@@ -197,15 +228,27 @@ class Scanner:
                 self.old_ips[mac] = ip
                 unique.append(mac)
 
-            pending.append((ip, mac))
+            seen_macs.add(mac)
+            pending.append((ip, mac, ipv6_map.get(mac, [])))
+
+        # Include IPv6-only devices (not present in IPv4 scan, excluding me/router)
+        v6_only_pending = []
+        for mac, v6_addrs in sorted(ipv6_map.items()):
+            if mac in seen_macs or mac in (self.my_mac, self.router_mac) or not v6_addrs:
+                continue
+            seen_macs.add(mac)
+            v6_only_pending.append((pick_preferred_ipv6(v6_addrs), mac, v6_addrs))
 
         dhcp_hostnames = getattr(self.dhcp_sniffer, 'hostnames', None)
-        hostnames_map = resolve_hostnames_batch(pending, dhcp_hostnames=dhcp_hostnames)
+        resolve_pairs = [(ip, mac) for ip, mac, _v6 in pending] + [(v6, mac) for v6, mac, _v6s in v6_only_pending]
+        hostnames_map = resolve_hostnames_batch(resolve_pairs, dhcp_hostnames=dhcp_hostnames)
 
-        for ip, mac in pending:
+        for ip, mac, v6_addrs in pending:
             self.devices.append(
                 Device(
                     ip=ip,
+                    ipv6=pick_preferred_ipv6(v6_addrs),
+                    ipv6_addrs=v6_addrs,
                     mac=mac,
                     vendor=get_vendor(mac),
                     dtype=DeviceType.USER,
@@ -215,10 +258,25 @@ class Scanner:
                 )
             )
 
+        for v6_pref, mac, v6_addrs in v6_only_pending:
+            self.devices.append(
+                Device(
+                    ip='-',
+                    ipv6=v6_pref,
+                    ipv6_addrs=v6_addrs,
+                    mac=mac,
+                    vendor=get_vendor(mac),
+                    dtype=DeviceType.USER,
+                    hostname=hostnames_map.get(v6_pref, '-'),
+                    name=nicknames.get_name(mac),
+                    admin=False
+                )
+            )
+
         # Remove device with old ip
         for device in self.devices[:]:
             mac, ip = device.mac, device.ip
-            if self.old_ips.get(mac, ip) != ip:
+            if ip != '-' and self.old_ips.get(mac, ip) != ip:
                 self.devices.remove(device)
 
         watched_devices = getattr(self.parent, 'watched_devices', {})
@@ -229,8 +287,8 @@ class Scanner:
             if window and window.device:
                 self.devices.append(window.device)
 
-        # Re-create devices old ips dict
-        self.old_ips = {d.mac: d.ip for d in self.devices}
+        # Re-create devices old ips dict (only for IPv4-capable devices)
+        self.old_ips = {d.mac: d.ip for d in self.devices if d.ip != '-'}
 
         self.add_me()
         self.add_router()
@@ -364,8 +422,8 @@ class Scanner:
 
     def arping_cache(self):
         """
-        Combine ping-scan neighbor snapshots, fresh neighbor cache, and (when privileged
-        on Linux) a supplementary ARP sweep to catch hosts that drop ICMP.
+        Combine ping-scan neighbor snapshots, fresh neighbor cache, IPv6 neighbors,
+        and (when privileged on Linux) a supplementary ARP sweep.
         """
         if not self.iface or self.iface.name == 'NULL':
             self.devices_appender([])
@@ -377,14 +435,16 @@ class Scanner:
         if IS_LINUX and has_network_privileges():
             extra_arp = self._run_arp_chunks(timeout=1.5, retry=0, inter=0.002, emit_progress=False)
 
+        ipv6_by_mac = self.discover_ipv6_neighbors()
         merged = self._merge_entries(cached, fresh, extra_arp)
-        if not merged:
+        if not merged and not ipv6_by_mac:
             print('ARP error has been caught!')
-        self.devices_appender(merged)
+        self.devices_appender(merged, ipv6_by_mac=ipv6_by_mac)
 
     def arp_scan(self):
         """
-        Scan across all detected subnet chunks using Scapy arping merged with kernel neighbor cache.
+        Scan across all detected subnet chunks using Scapy arping merged with
+        kernel IPv4 and IPv6 neighbor caches.
         """
         self.init()
 
@@ -403,8 +463,9 @@ class Scanner:
 
         arp_entries = self._run_arp_chunks(timeout=2, retry=1, inter=0.002, emit_progress=True)
         neigh_entries = self._get_neighbor_entries()
+        ipv6_by_mac = self.discover_ipv6_neighbors()
         merged = self._merge_entries(neigh_entries, arp_entries)
-        self.devices_appender(merged)
+        self.devices_appender(merged, ipv6_by_mac=ipv6_by_mac)
 
     def ping_scan(self):
         """

@@ -26,10 +26,10 @@ def _make_gui(qapp):
 
 
 def _sample_devices():
-    router = Device(ip='192.168.1.1', mac='AA:BB:CC:DD:EE:01', vendor='Router', dtype=DeviceType.ROUTER, hostname='fritz.box', name='', admin=True)
-    me = Device(ip='192.168.1.5', mac='84:C5:A6:3A:F7:14', vendor='Intel', dtype=DeviceType.OWNER, hostname='parrot', name='', admin=True)
-    u1 = Device(ip='192.168.1.10', mac='11:22:33:44:55:66', vendor='VeryLongVendorNameExceedingTwentyChars', dtype=DeviceType.USER, hostname='my-desktop.lan', name='-', admin=False)
-    u2 = Device(ip='192.168.1.11', mac='22:33:44:55:66:77', vendor='Acme', dtype=DeviceType.USER, hostname='livingroom-tv', name='TV', admin=False)
+    router = Device(ip='192.168.1.1', ipv6='2a02::1', ipv6_addrs=['2a02::1', 'fe80::1'], mac='AA:BB:CC:DD:EE:01', vendor='Router', dtype=DeviceType.ROUTER, hostname='fritz.box', name='', admin=True)
+    me = Device(ip='192.168.1.5', ipv6='2a02::5', ipv6_addrs=['2a02::5', 'fe80::5'], mac='84:C5:A6:3A:F7:14', vendor='Intel', dtype=DeviceType.OWNER, hostname='parrot', name='', admin=True)
+    u1 = Device(ip='192.168.1.10', ipv6='2a02::10', ipv6_addrs=['2a02::10', 'fe80::10'], mac='11:22:33:44:55:66', vendor='VeryLongVendorNameExceedingTwentyChars', dtype=DeviceType.USER, hostname='my-desktop.lan', name='-', admin=False)
+    u2 = Device(ip='192.168.1.11', ipv6='fe80::11', ipv6_addrs=['fe80::11'], mac='22:33:44:55:66:77', vendor='Acme', dtype=DeviceType.USER, hostname='livingroom-tv', name='TV', admin=False)
     return [router, me, u1, u2]
 
 
@@ -63,13 +63,17 @@ def test_show_devices_colors_and_clamped_counts(qapp, isolate_settings):
     win.showDevices()
 
     assert win.tableScan.rowCount() == 4
-    assert win.tableScan.columnCount() == 6
-    assert 6 * win.tableScan.horizontalHeader().minimumSectionSize() <= win.minimumWidth()
+    assert win.tableScan.columnCount() == 7
+    assert 7 * win.tableScan.horizontalHeader().minimumSectionSize() <= win.minimumWidth()
     assert win.lblright.text() == '2 devices (1 killed)'
-    assert win.tableScan.item(0, 4).text() == 'fritz.box'
-    assert win.tableScan.item(1, 4).text() == 'parrot'
-    assert win.tableScan.item(2, 4).text() == 'my-desktop.lan'
-    assert win.tableScan.item(3, 4).text() == 'livingroom-tv'
+    assert win.tableScan.item(0, 1).text() == '2a02::1'
+    assert win.tableScan.item(1, 1).text() == '2a02::5'
+    assert win.tableScan.item(2, 1).text() == '2a02::10'
+    assert win.tableScan.item(3, 1).text() == 'fe80::11'
+    assert win.tableScan.item(0, 5).text() == 'fritz.box'
+    assert win.tableScan.item(1, 5).text() == 'parrot'
+    assert win.tableScan.item(2, 5).text() == 'my-desktop.lan'
+    assert win.tableScan.item(3, 5).text() == 'livingroom-tv'
     assert win.tableScan.item(0, 0).background().color() == QColor('#00ff00')
     assert win.tableScan.item(1, 0).background().color() == QColor('#00ff00')
     assert win.tableScan.item(2, 0).background().color() == QColor('#ff0000')
@@ -102,14 +106,18 @@ def test_device_clicked_and_cell_clicked_clipboard(qapp, isolate_settings):
     assert win.btnKill.isEnabled() is False
     assert win.btnUnkill.isEnabled() is False
 
-    # Clicking long vendor cell truncates label but copies FULL string to clipboard
+    # Clicking long vendor cell (index 3) truncates label but copies FULL string to clipboard
     win.tableScan.selectRow(2)
-    win.cellClicked(2, 2)
+    win.cellClicked(2, 3)
     assert win.lblcenter.text().endswith('...')
     assert QApplication.clipboard().text() == 'VeryLongVendorNameExceedingTwentyChars'
 
-    # Clicking hostname column (index 4) copies hostname
-    win.cellClicked(2, 4)
+    # Clicking IPv6 column (index 1) copies IPv6
+    win.cellClicked(2, 1)
+    assert QApplication.clipboard().text() == '2a02::10'
+
+    # Clicking hostname column (index 5) copies hostname
+    win.cellClicked(2, 5)
     assert QApplication.clipboard().text() == 'my-desktop.lan'
     win.tray_icon.hide()
 

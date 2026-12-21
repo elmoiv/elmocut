@@ -145,3 +145,46 @@ def test_store_release_rekill_stored():
 
     k.release()
     assert k.storage == {}
+
+
+def test_killer_ipv6_ndp_dual_stack_and_v6_only():
+    from scapy.all import ICMPv6ND_NA, ICMPv6NDOptDstLLAddr
+
+    router = Device(
+        ip='192.168.1.1', ipv6='fe80::1', ipv6_addrs=['2a02::1', 'fe80::1'],
+        mac='AA:BB:CC:DD:EE:01', vendor='RouterCo',
+        dtype=DeviceType.ROUTER, name='', admin=True
+    )
+    iface = NetFace({'name': 'wlp2s0', 'guid': 'wlp2s0', 'mac': '84:C5:A6:3A:F7:14', 'ips': ['192.168.1.5']})
+    with patch('networking.killer.get_default_iface', return_value=iface):
+        k = Killer(router=router)
+
+    v6_only = Device(
+        ip='-', ipv6='2a02::99', ipv6_addrs=['2a02::99', 'fe80::99'],
+        mac='99:88:77:66:55:44', vendor='Apple',
+        dtype=DeviceType.USER, name='-', admin=False
+    )
+
+    poison_pkts = k._build_ndp_packets(v6_only, iface.mac, restore=False)
+    assert len(poison_pkts) == 4  # 2 router addrs -> victim, 2 victim addrs -> router
+    assert poison_pkts[0][ICMPv6ND_NA].R == 1
+    assert poison_pkts[0][ICMPv6NDOptDstLLAddr].lladdr.upper() == iface.mac
+    assert poison_pkts[2][ICMPv6ND_NA].R == 0
+    assert poison_pkts[2][ICMPv6NDOptDstLLAddr].lladdr.upper() == iface.mac
+
+    restore_pkts = k._build_ndp_packets(v6_only, iface.mac, restore=True)
+    assert restore_pkts[0][ICMPv6NDOptDstLLAddr].lladdr.upper() == router.mac
+    assert restore_pkts[2][ICMPv6NDOptDstLLAddr].lladdr.upper() == v6_only.mac
+
+    # Kill IPv6-only victim sends NDP packets even without IPv4
+    sent = []
+
+    def fake_sendp(pkt, iface=None, verbose=0):
+        sent.append(pkt)
+        k.killed.pop(v6_only.mac, None)
+
+    with patch('networking.killer.sendp', side_effect=fake_sendp):
+        t = k.kill(v6_only, wait_after=0.01)
+        t.join(timeout=2)
+    assert len(sent) == 4
+    assert all(p.haslayer(ICMPv6ND_NA) for p in sent)

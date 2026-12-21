@@ -268,3 +268,71 @@ def test_resolve_hostnames_batch():
     assert res == {'10.0.0.10': 'host-10', '10.0.0.11': 'host-11'}
     assert utils.resolve_hostnames_batch([]) == {}
 
+
+def test_ipv6_helpers_and_real_host():
+    addrs = [
+        'fe80::1234',
+        'fd6a:76eb:79b4::1',
+        '2a02:1748:dd5c:7540::42',
+        '::1',
+        'ff02::1',
+        '2a02:1748:dd5c:7540::42',
+    ]
+    sorted_v6 = utils.sort_ipv6_addrs(addrs)
+    assert sorted_v6 == [
+        '2a02:1748:dd5c:7540::42',
+        'fd6a:76eb:79b4::1',
+        'fe80::1234',
+    ]
+    assert utils.pick_preferred_ipv6(addrs) == '2a02:1748:dd5c:7540::42'
+    assert utils.pick_preferred_ipv6([]) == '-'
+
+    fake_ip6_addr = (
+        '3: wlp2s0    inet6 2a02:1748:dd5c:7540::33/64 scope global\\       valid_lft forever\n'
+        '3: wlp2s0    inet6 fe80::abcd/64 scope link\\       valid_lft forever\n'
+    )
+    with patch('tools.utils.terminal', return_value=fake_ip6_addr):
+        assert utils.get_my_ipv6('wlp2s0') == ['2a02:1748:dd5c:7540::33', 'fe80::abcd']
+
+    fake_ip6_route = 'default via fe80::d624:ddff:fe0e:c92b dev wlp2s0 proto ra metric 600\n'
+    with patch('tools.utils.terminal', return_value=fake_ip6_route):
+        assert utils.get_gateway_ipv6('wlp2s0') == 'fe80::d624:ddff:fe0e:c92b'
+
+    fake_ip6_neigh = (
+        'fd6a:76eb:79b4::1 lladdr d4:24:dd:0e:c9:2b router STALE\n'
+        '2a02:1748:dd5c:7540::1 lladdr d4:24:dd:0e:c9:2b router REACHABLE\n'
+        'fe80::d624:ddff:fe0e:c92b lladdr d4:24:dd:0e:c9:2b router REACHABLE\n'
+        '2a02:1748:dd5c:7540::99 lladdr 11:22:33:44:55:66 STALE\n'
+        'fe80::bad FAILED\n'
+    )
+    with patch('tools.utils.terminal', return_value=fake_ip6_neigh):
+        neigh = utils.get_ipv6_neighbors('wlp2s0')
+    assert neigh['D4:24:DD:0E:C9:2B'][0] == '2a02:1748:dd5c:7540::1'
+    assert neigh['11:22:33:44:55:66'] == ['2a02:1748:dd5c:7540::99']
+
+    with patch('tools.utils.get_gateway_ipv6', return_value='fe80::d624:ddff:fe0e:c92b'), \
+         patch('tools.utils.terminal', return_value=fake_ip6_neigh):
+        gw_v6 = utils.get_gateway_ipv6_addrs('wlp2s0', 'D4:24:DD:0E:C9:2B')
+    assert gw_v6 == [
+        '2a02:1748:dd5c:7540::1',
+        'fd6a:76eb:79b4::1',
+        'fe80::d624:ddff:fe0e:c92b',
+    ]
+
+    # Real host IPv6 check (non-fatal if an interface ever lacks IPv6)
+    default = utils.get_default_iface()
+    my_v6 = utils.get_my_ipv6(default.name)
+    assert isinstance(my_v6, list)
+    assert len(my_v6) >= 1
+    assert utils.get_gateway_ipv6(default.name) is not None
+
+    # IPv6 hostname resolution skips NetBIOS UDP/137
+    with patch('socket.gethostbyaddr', return_value=('iphone6.home.', [], ['2a02::99'])):
+        assert utils.get_hostname('2a02::99') == 'iphone6.home'
+    with patch('socket.gethostbyaddr', side_effect=OSError), \
+         patch('shutil.which', return_value=None), \
+         patch('tools.utils.resolve_netbios_name') as mock_nb:
+        assert utils.get_hostname('2a02::99') == '-'
+        mock_nb.assert_not_called()
+
+

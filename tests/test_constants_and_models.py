@@ -53,15 +53,18 @@ def test_get_config_paths_sudo_user_home(monkeypatch):
 
 
 def test_device_model():
-    d = Device(ip='192.168.1.10', mac='AA:BB:CC:DD:EE:FF', vendor='Acme',
+    d = Device(ip='192.168.1.10', ipv6='2a02::10', ipv6_addrs=['2a02::10', 'fe80::10'],
+               mac='AA:BB:CC:DD:EE:FF', vendor='Acme',
                dtype=DeviceType.USER, hostname='laptop.local', name='Laptop', admin=False)
     assert 'Laptop' in str(d)
     assert 'laptop.local' in str(d)
+    assert '2a02::10' in str(d)
     assert repr(d) == str(d)
     as_dict = d.to_dict()
-    assert list(as_dict.keys()) == ['ip', 'mac', 'vendor', 'type', 'hostname', 'name', 'admin']
+    assert list(as_dict.keys()) == ['ip', 'ipv6', 'mac', 'vendor', 'type', 'hostname', 'name', 'admin']
     assert as_dict == {
         'ip': '192.168.1.10',
+        'ipv6': '2a02::10',
         'mac': 'AA:BB:CC:DD:EE:FF',
         'vendor': 'Acme',
         'type': DeviceType.USER,
@@ -72,11 +75,14 @@ def test_device_model():
     # Copy check
     as_dict['name'] = 'Modified'
     assert d.name == 'Laptop'
+    assert d.ipv6_addrs == ['2a02::10', 'fe80::10']
 
-    # Default hostname when omitted
+    # Defaults when omitted
     d2 = Device(ip='10.0.0.2', mac='11:22:33:44:55:66', vendor='Acme',
                 dtype=DeviceType.USER, name='-', admin=False)
     assert d2.hostname == '-'
+    assert d2.ipv6 == '-'
+    assert d2.ipv6_addrs == []
 
 
 def test_netface_model():
@@ -93,7 +99,7 @@ def test_settings_keys_and_vals_aligned():
     assert 'nicknames' in constants.SETTINGS_KEYS
     assert 'ip_forwarding' in constants.SETTINGS_KEYS
     assert constants.TABLE_HEADER_LABELS == [
-        'IP Address', 'MAC Address', 'Vendor', 'Type', 'Hostname', 'Nickname'
+        'IP Address', 'IPv6 Address', 'MAC Address', 'Vendor', 'Type', 'Hostname', 'Nickname'
     ]
     defaults = dict(zip(constants.SETTINGS_KEYS, constants.SETTINGS_VALS))
     assert defaults['count'] == 255

@@ -140,6 +140,7 @@ def test_arping_cache_merges_snapshots_fresh_and_extra_arp():
     with patch.object(s, '_get_neighbor_entries', return_value=[['172.16.0.20', 'AA:BB:CC:00:00:20']]), \
          patch('networking.scanner.has_network_privileges', return_value=True), \
          patch.object(s, '_run_arp_chunks', return_value=[('172.16.0.30', 'aa:bb:cc:00:00:30')]), \
+         patch.object(s, 'discover_ipv6_neighbors', return_value={'AA:BB:CC:00:00:10': ['2a02::10']}), \
          patch.object(s, 'devices_appender') as mock_append:
         s.arping_cache()
 
@@ -147,6 +148,40 @@ def test_arping_cache_merges_snapshots_fresh_and_extra_arp():
     assert ['172.16.0.10', 'AA:BB:CC:00:00:10'] in merged
     assert ['172.16.0.20', 'AA:BB:CC:00:00:20'] in merged
     assert ['172.16.0.30', 'AA:BB:CC:00:00:30'] in merged
+    assert mock_append.call_args[1]['ipv6_by_mac'] == {'AA:BB:CC:00:00:10': ['2a02::10']}
+
+
+def test_devices_appender_dual_stack_and_ipv6_only(isolate_settings):
+    s, _ = _make_scanner(my_ip='192.168.178.33', router_ip='192.168.178.1', cidr='192.168.178.0/24')
+    s.my_ipv6_addrs = ['2a02::33', 'fe80::33']
+    s.router_ipv6_addrs = ['2a02::1', 'fe80::1']
+
+    scan_data = [('192.168.178.20', '11:22:33:44:55:66')]
+    ipv6_by_mac = {
+        '11:22:33:44:55:66': ['2a02::20', 'fe80::20'],   # dual-stack correlation
+        '99:88:77:66:55:44': ['2a02::99', 'fe80::99'],   # IPv6-only device
+    }
+    with patch('networking.scanner.get_vendor', return_value='Apple'), \
+         patch('networking.scanner.resolve_hostnames_batch', return_value={
+             '192.168.178.20': 'iPhone.fritz.box',
+             '2a02::99': 'v6only.home',
+         }), \
+         patch('networking.scanner.get_hostname', return_value='host'), \
+         patch.object(s, 'flush_arp'):
+        s.devices_appender(scan_data, ipv6_by_mac=ipv6_by_mac)
+
+    assert s.devices[0].ipv6 == '2a02::1'
+    assert s.devices[1].ipv6 == '2a02::33'
+    dual = next(d for d in s.devices if d.mac == '11:22:33:44:55:66')
+    assert dual.ip == '192.168.178.20'
+    assert dual.ipv6 == '2a02::20'
+    assert dual.ipv6_addrs == ['2a02::20', 'fe80::20']
+    assert dual.hostname == 'iPhone.fritz.box'
+
+    v6only = next(d for d in s.devices if d.mac == '99:88:77:66:55:44')
+    assert v6only.ip == '-'
+    assert v6only.ipv6 == '2a02::99'
+    assert v6only.hostname == 'v6only.home'
 
 
 def test_arp_scan_chunks_merges_neighbors_and_handles_perm_error():
@@ -161,6 +196,7 @@ def test_arp_scan_chunks_merges_neighbors_and_handles_perm_error():
     with patch.object(s, 'init'), \
          patch('networking.scanner.arping', side_effect=[([(None, reply_a)], []), ([(None, reply_b)], [])]), \
          patch.object(s, '_get_neighbor_entries', return_value=[['10.0.0.7', '11:22:33:44:55:07']]), \
+         patch.object(s, 'discover_ipv6_neighbors', return_value={}), \
          patch.object(s, 'devices_appender') as mock_append:
         s.arp_scan()
 
@@ -175,6 +211,7 @@ def test_arp_scan_chunks_merges_neighbors_and_handles_perm_error():
     with patch.object(s, 'init'), \
          patch('networking.scanner.arping', side_effect=PermissionError('CAP_NET_RAW missing')), \
          patch.object(s, '_get_neighbor_entries', return_value=[['10.0.0.8', '11:22:33:44:55:08']]), \
+         patch.object(s, 'discover_ipv6_neighbors', return_value={}), \
          patch.object(s, 'devices_appender') as mock_append:
         s.arp_scan()
     assert mock_append.call_args[0][0] == [['10.0.0.8', '11:22:33:44:55:08']]

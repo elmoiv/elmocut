@@ -126,8 +126,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.tableScan.setColumnCount(len(TABLE_HEADER_LABELS))
         self.tableScan.verticalHeader().setVisible(False)
         self.tableScan.setHorizontalHeaderLabels(TABLE_HEADER_LABELS)
-        self.tableScan.horizontalHeader().setMinimumSectionSize(100)
-        self.tableScan.horizontalHeader().setDefaultSectionSize(135)
+        self.tableScan.horizontalHeader().setMinimumSectionSize(90)
+        self.tableScan.horizontalHeader().setDefaultSectionSize(120)
         self.tableScan.setShowGrid(False)
         install_table_copy(
             self.tableScan,

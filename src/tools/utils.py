@@ -218,12 +218,174 @@ def good_mac(mac):
 
 
 def _is_valid_ipv4(ip):
-    if not ip or not _IPV4_RE.match(ip):
+    if not ip or not isinstance(ip, str) or not _IPV4_RE.match(ip):
         return False
     try:
         return all(0 <= int(octet) <= 255 for octet in ip.split('.'))
     except ValueError:
         return False
+
+
+def _is_valid_ipv6(ip):
+    if not ip or not isinstance(ip, str):
+        return False
+    clean = ip.split('%', 1)[0].strip()
+    try:
+        ipaddress.IPv6Address(clean)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_valid_ip(ip):
+    return _is_valid_ipv4(ip) or _is_valid_ipv6(ip)
+
+
+def _ipv6_sort_key(addr_str):
+    """Rank IPv6 addresses: Global Unicast (0) > ULA fc00::/7 (1) > Link-Local fe80::/10 (2)."""
+    addr = ipaddress.IPv6Address(addr_str.split('%', 1)[0].strip())
+    if addr.is_link_local:
+        rank = 2
+    elif addr.is_private:  # ULA fc00::/7 (note: Python 3.13 is_private covers fc00::/7 and fe80::/10)
+        rank = 1
+    else:
+        rank = 0
+    return (rank, str(addr))
+
+
+def sort_ipv6_addrs(addrs):
+    """Deduplicate, validate, and sort IPv6 addresses by preference (global > ULA > link-local)."""
+    seen = set()
+    valid = []
+    for raw in addrs or []:
+        if not raw or not isinstance(raw, str):
+            continue
+        clean = raw.split('%', 1)[0].strip()
+        try:
+            addr = ipaddress.IPv6Address(clean)
+        except ValueError:
+            continue
+        if addr.is_loopback or addr.is_unspecified or addr.is_multicast:
+            continue
+        compressed = addr.compressed
+        if compressed not in seen:
+            seen.add(compressed)
+            valid.append(compressed)
+    return sorted(valid, key=_ipv6_sort_key)
+
+
+def pick_preferred_ipv6(addrs):
+    """Return the most useful IPv6 address (global > ULA > link-local) or '-'."""
+    sorted_addrs = sort_ipv6_addrs(addrs)
+    return sorted_addrs[0] if sorted_addrs else '-'
+
+
+def _parse_ip6_addr_output(output):
+    """Parse `ip -6 -o addr show dev <iface>` output into IPv6 address strings."""
+    addrs = []
+    if not output:
+        return addrs
+    for line in output.splitlines():
+        parts = line.split()
+        if 'inet6' in parts:
+            idx = parts.index('inet6')
+            if idx + 1 < len(parts):
+                ip = parts[idx + 1].split('/', 1)[0].split('%', 1)[0]
+                if _is_valid_ipv6(ip):
+                    addrs.append(ip)
+    return addrs
+
+
+def get_my_ipv6(iface_name):
+    """Return sorted non-loopback IPv6 addresses for the given interface."""
+    if not iface_name or iface_name == 'NULL' or IS_WINDOWS:
+        return []
+    ip_cmd = _find_cmd('ip')
+    output = terminal(
+        f'{shlex.quote(ip_cmd)} -6 -o addr show dev {shlex.quote(iface_name)}',
+        quiet=True
+    )
+    return sort_ipv6_addrs(_parse_ip6_addr_output(output))
+
+
+def get_gateway_ipv6(iface_name):
+    """Return the default IPv6 gateway address for the given interface, or None."""
+    if IS_WINDOWS:
+        return None
+    ip_cmd = _find_cmd('ip')
+    if iface_name and iface_name != 'NULL':
+        out = terminal(
+            f'{shlex.quote(ip_cmd)} -6 route show default dev {shlex.quote(iface_name)}',
+            quiet=True
+        )
+        gw = _parse_default_route_token(out, 'via')
+        if gw and _is_valid_ipv6(gw):
+            return ipaddress.IPv6Address(gw.split('%', 1)[0]).compressed
+    out = terminal(f'{shlex.quote(ip_cmd)} -6 route show default', quiet=True)
+    gw = _parse_default_route_token(out, 'via')
+    if gw and _is_valid_ipv6(gw):
+        return ipaddress.IPv6Address(gw.split('%', 1)[0]).compressed
+    return None
+
+
+def _parse_ipv6_neigh_output(output):
+    """Parse `ip -6 neigh show` output into [(ipv6, mac, is_router), ...]."""
+    entries = []
+    if not output:
+        return entries
+    for line in output.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        ip = parts[0].split('%', 1)[0]
+        if not _is_valid_ipv6(ip):
+            continue
+        upper_parts = {tok.upper() for tok in parts}
+        if upper_parts & _INVALID_NEIGH_STATES:
+            continue
+        if 'lladdr' in parts:
+            idx = parts.index('lladdr')
+            if idx + 1 < len(parts):
+                mac = good_mac(parts[idx + 1])
+                if _MAC_RE.match(mac) and mac != _ZERO_MAC:
+                    is_router = 'router' in parts
+                    entries.append((ipaddress.IPv6Address(ip).compressed, mac, is_router))
+    return entries
+
+
+def get_ipv6_neighbors(iface_name):
+    """Return dict mapping normalized MAC -> sorted list of IPv6 addresses."""
+    if not iface_name or iface_name == 'NULL' or IS_WINDOWS:
+        return {}
+    ip_cmd = _find_cmd('ip')
+    output = terminal(
+        f'{shlex.quote(ip_cmd)} -6 neigh show dev {shlex.quote(iface_name)}',
+        quiet=True
+    )
+    grouped = {}
+    for ip6, mac, _is_router in _parse_ipv6_neigh_output(output):
+        grouped.setdefault(mac, []).append(ip6)
+    return {mac: sort_ipv6_addrs(addrs) for mac, addrs in grouped.items()}
+
+
+def get_gateway_ipv6_addrs(iface_name, router_mac=None):
+    """Combine default IPv6 gateway with all neighbor IPv6 addresses belonging to the router."""
+    if not iface_name or iface_name == 'NULL' or IS_WINDOWS:
+        return []
+    addrs = []
+    gw = get_gateway_ipv6(iface_name)
+    if gw:
+        addrs.append(gw)
+    norm_router_mac = good_mac(router_mac) if router_mac else None
+    ip_cmd = _find_cmd('ip')
+    output = terminal(
+        f'{shlex.quote(ip_cmd)} -6 neigh show dev {shlex.quote(iface_name)}',
+        quiet=True
+    )
+    for ip6, mac, is_router in _parse_ipv6_neigh_output(output):
+        if is_router or (norm_router_mac and mac == norm_router_mac):
+            addrs.append(ip6)
+    return sort_ipv6_addrs(addrs)
 
 
 def _read_sysfs(path_str):
@@ -529,21 +691,23 @@ def resolve_netbios_name(ip, timeout=0.4):
 
 def get_hostname(ip, is_self=False, dhcp_hostnames=None, mac=None):
     """
-    Resolve a device's hostname via multiple sources:
+    Resolve a device's hostname via multiple sources (supports IPv4 & IPv6):
     1. Reverse DNS (PTR)
     2. Local hostname for self
     3. DHCP sniffer cache (by MAC)
     4. avahi-resolve (mDNS) if available on Linux
-    5. Pure-Python NetBIOS NBSTAT (UDP/137)
+    5. Pure-Python NetBIOS NBSTAT (UDP/137, IPv4 only)
     Returns '-' when no hostname can be determined.
     """
-    if not ip or ip == '0.0.0.0' or not _is_valid_ipv4(ip):
+    if not ip or ip in ('0.0.0.0', '-') or not _is_valid_ip(ip):
         if is_self:
             try:
                 return socket.gethostname() or '-'
             except Exception:
                 return '-'
         return '-'
+
+    is_v4 = _is_valid_ipv4(ip)
 
     # 1. Reverse DNS
     try:
@@ -587,10 +751,11 @@ def get_hostname(ip, is_self=False, dhcp_hostnames=None, mac=None):
             except Exception:
                 pass
 
-    # 5. NetBIOS NBSTAT (UDP/137)
-    nb_name = resolve_netbios_name(ip, timeout=0.4)
-    if nb_name:
-        return nb_name
+    # 5. NetBIOS NBSTAT (UDP/137, IPv4 only)
+    if is_v4:
+        nb_name = resolve_netbios_name(ip, timeout=0.4)
+        if nb_name:
+            return nb_name
 
     return '-'
 

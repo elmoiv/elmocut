@@ -51,7 +51,7 @@ OLD_SETTINGS_PATH = path.join(OLD_DOCUMENTS_PATH, 'elmocut.json')
 SETTINGS_PATH = path.join(DOCUMENTS_PATH, 'elmocut.json')
 LOCK_FILE_PATH = path.join(DOCUMENTS_PATH, 'elmocut.lock')
 
-TABLE_HEADER_LABELS = ['IP Address', 'MAC Address', 'Vendor', 'Type', 'Hostname', 'Nickname']
+TABLE_HEADER_LABELS = ['IP Address', 'IPv6 Address', 'MAC Address', 'Vendor', 'Type', 'Hostname', 'Nickname']
 
 NPCAP_URL = 'https://nmap.org/npcap/dist/npcap-1.50.exe'
 
@@ -61,6 +61,8 @@ GLOBAL_MAC = 'FF:FF:FF:FF:FF:FF'
 
 DUMMY_ROUTER = Device(
     ip='192.168.1.1',
+    ipv6='-',
+    ipv6_addrs=[],
     mac=GLOBAL_MAC,
     vendor='NONE',
     dtype=DeviceType.ROUTER,
