@@ -78,6 +78,15 @@ def test_show_devices_colors_and_clamped_counts(qapp, isolate_settings):
     assert win.tableScan.item(1, 0).toolTip() == 'Type: Me · Your own device (protected)'
     assert win.tableScan.item(2, 0).toolTip() == 'Type: User · Killed (internet access blocked)'
     assert win.tableScan.item(3, 0).toolTip() == 'Type: User · Watched (URL/traffic watcher active)'
+    assert win.tableScan.item(0, 0).textAlignment() & 0x0001  # AlignLeft
+    # Content-based auto-sizing runs once on first ScanThread_Reciever and is not overwritten on resize
+    with patch.object(win, 'processDevices'):
+        win.ScanThread_Reciever()
+    assert win._columns_auto_sized is True
+    assert win.tableScan.columnWidth(3) > win.tableScan.columnWidth(0)  # Long vendor > IPv4
+    win.tableScan.setColumnWidth(0, 175)
+    win.resizeEvent()
+    assert win.tableScan.columnWidth(0) == 175
     # Turning off hide_dns_suffix restores full hostname
     win.hide_dns_suffix = False
     win.showDevices()

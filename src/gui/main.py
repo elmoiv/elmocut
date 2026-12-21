@@ -105,6 +105,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.watched_devices: dict[str, ElmoDivert] = {}
         self.throttled_devices: dict[str, BandwidthLimiter] = {}
         self._auto_live_discovery = False
+        self._columns_auto_sized = False
         self.scanner = Scanner(self)
         self.killer = Killer()
 
@@ -199,6 +200,9 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.tableScan.setHorizontalHeaderLabels(TABLE_HEADER_LABELS)
         self.tableScan.horizontalHeader().setMinimumSectionSize(90)
         self.tableScan.horizontalHeader().setDefaultSectionSize(120)
+        self.tableScan.horizontalHeader().setDefaultAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
         self.tableScan.setShowGrid(False)
         install_table_copy(
             self.tableScan,
@@ -440,13 +444,28 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         return True
 
     def resizeEvent(self, event=True):
+        """Preserve user-adjusted column widths across window resizes."""
+        if not self._columns_auto_sized:
+            self.auto_size_columns()
+
+    def auto_size_columns(self):
         """
-        Auto resize table widget columns dynamically
+        Size each table column to fit its contents (with padding) once after
+        the first scan, leaving all columns user-resizable afterwards.
         """
-        label_count = len(TABLE_HEADER_LABELS)
-        col_width = self.tableScan.width() // label_count
-        for i in range(label_count):
-            self.tableScan.setColumnWidth(i, col_width)
+        col_count = len(TABLE_HEADER_LABELS)
+        self.tableScan.resizeColumnsToContents()
+        total = 0
+        for i in range(col_count):
+            w = min(420, max(90, self.tableScan.columnWidth(i) + 24))
+            self.tableScan.setColumnWidth(i, w)
+            total += w
+
+        avail = self.tableScan.viewport().width()
+        if avail > total and col_count > 0:
+            # Give remaining space to the last column (Hostname / Nickname)
+            last = col_count - 1
+            self.tableScan.setColumnWidth(last, self.tableScan.columnWidth(last) + (avail - total))
 
     def closeEvent(self, event):
         """
@@ -578,7 +597,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
     def fillTableCell(self, row, column, text, colors=[], tooltip=None):
         ql = QTableWidgetItem()
         ql.setText(text)
-        ql.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        ql.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
         if tooltip:
             ql.setToolTip(tooltip)
@@ -887,6 +906,9 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.centralwidget.setEnabled(True)
         self.pgbar.setVisible(False)
         self.processDevices()
+        if not self._columns_auto_sized and self.scanner.devices:
+            self.auto_size_columns()
+            self._columns_auto_sized = True
         if self._auto_live_discovery:
             self.start_live_discovery()
 
