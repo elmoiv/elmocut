@@ -2,7 +2,7 @@ import os
 import shlex
 import sys
 
-from PyQt6.QtWidgets import QMainWindow
+from PyQt6.QtWidgets import QCheckBox, QMainWindow
 from PyQt6.QtGui import QFont
 from PyQt6.QtCore import Qt
 
@@ -51,6 +51,17 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.icon = icon
         self.setWindowIcon(icon)
         self.setupUi(self)
+
+        # Add 'Hide local DNS suffix' checkbox inside groupBox_3
+        self.chkHideDnsSuffix = QCheckBox('Hide local DNS suffix (e.g. .fritz.box)', parent=self.groupBox_3)
+        chk_font = QFont()
+        chk_font.setPointSize(10)
+        self.chkHideDnsSuffix.setFont(chk_font)
+        self.gridLayout_3.addWidget(self.chkHideDnsSuffix, 3, 0, 1, 2)
+        self.groupBox_3.setMinimumSize(0, 138)
+        self.setMinimumSize(self.width(), self.height() + 30)
+        self.setMaximumSize(self.width(), self.height() + 30)
+        self.resize(self.width(), self.height() + 30)
         self.setFixedSize(self.size())
 
         if IS_LINUX:
@@ -81,6 +92,7 @@ class Settings(QMainWindow, Ui_MainWindow):
         is_autoupdate = self.chkAutoupdate.isChecked()
         iface         = self.comboInterface.currentText()
         is_ip_forward = self.chkIpForwarding.isChecked()
+        hide_suffix   = self.chkHideDnsSuffix.isChecked()
 
         exe_path = _get_autostart_command()
         if is_autostart:
@@ -108,6 +120,7 @@ class Settings(QMainWindow, Ui_MainWindow):
             iface,
             nicknames.nicknames_database,
             is_ip_forward,
+            hide_suffix,
         ])
 
         old_iface = self.elmocut.scanner.iface.name
@@ -116,6 +129,7 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.updateElmocutSettings()
         # Keep monospace header font after stylesheet change
         self.elmocut.tableScan.horizontalHeader().setFont(_monospace_font(11))
+        self.elmocut.showDevices()
 
         if is_ip_forward and not old_ip_forward:
             ElmoDivert.enable_ip_forwarding(self.elmocut.scanner.iface.name)
@@ -248,6 +262,7 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.elmocut.remember = s['remember']
         self.elmocut.autoupdate = s['autoupdate']
         self.elmocut.ip_forwarding_enabled = s['ip_forwarding']
+        self.elmocut.hide_dns_suffix = s.get('hide_dns_suffix', True)
         self.elmocut.scanner.device_count = s['count']
         self.elmocut.scanner.max_threads = s['threads']
 
@@ -269,6 +284,7 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.chkMinimized.setChecked(s['minimized'])
         self.chkRemember.setChecked(s['remember'])
         self.chkAutoupdate.setChecked(s['autoupdate'])
+        self.chkHideDnsSuffix.setChecked(s.get('hide_dns_suffix', True))
         self.spinCount.setValue(s['count'])
         self.spinThreads.setValue(s['threads'])
         self.sliderCount.setValue(s['count'])

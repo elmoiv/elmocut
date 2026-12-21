@@ -77,10 +77,11 @@ HKEY_AUTOSTART_PATH = 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run'
 
 SETTINGS_KEYS = [
     'dark', 'count', 'autostart', 'minimized', 'remember',
-    'killed', 'autoupdate', 'threads', 'iface', 'nicknames', 'ip_forwarding'
+    'killed', 'autoupdate', 'threads', 'iface', 'nicknames', 'ip_forwarding',
+    'hide_dns_suffix',
 ]
 
-SETTINGS_VALS = [True, 255, False, True, False, [], True, 32, '', {}, False]
+SETTINGS_VALS = [True, 255, False, True, False, [], True, 32, '', {}, False, True]
 
 # Terminal commands
 if IS_WINDOWS:
