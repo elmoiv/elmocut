@@ -5,7 +5,7 @@
   elmoCut
   <br>
 </h1>
-<h4 align="center">Eye candy ARP spoofer for Windows</h4>
+<h4 align="center">Eye candy dual-stack (IPv4 &amp; IPv6) ARP/NDP spoofer &amp; URL watcher for Windows &amp; Linux</h4>
 
 <p align=center>
   <a target="_blank" href="https://github.com/elmoiv/elmocut/releases/latest" title="Latest release">
@@ -106,19 +106,33 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
 
 
 ## Features
-- Clean UI.
-- Switch between available interfaces.
-- One click to block all devices.
-- Sniff the traffic of any device on the netwrok.
-- Re-kill devices that changed their ip during block.
+- Clean PyQt6 UI with Dark/Light themes, live device search (`Ctrl+F`), and keyboard shortcuts (`F5`, `Delete`, `Ctrl+Shift+K`, `Ctrl+Shift+U`).
+- Full **cross-platform support** for **Linux** and **Windows** (locale-independent — works on English, German, French, Spanish, etc.).
+- Full **dual-stack IPv4 & IPv6** support:
+  - Discovers IPv4, dual-stack, and IPv6-only devices in any IPv4 subnet (`10.x`, `172.16–31.x`, `192.168.x`, `/30`–`/20`, and `/24`-windowed `/16`/`/8`).
+  - Displays device hostnames in a unified **`Hostname / Nickname`** column (resolved via reverse DNS, local hostname, DHCP sniffer, `avahi-resolve`, and NetBIOS NBSTAT) with automatic local DNS suffix hiding (e.g. `IPhone.fritz.box` → `IPhone`, while keeping `fritz.box` intact); setting a custom nickname overrides the hostname and persists across sessions.
+  - Dual-stack ARP (IPv4) + NDP (`ICMPv6ND_NA`) spoofing and restoration on exit/stop.
+  - Automatic dual-stack forwarding (including temporary `iptables`/`ip6tables` `FORWARD` rules on Linux so UFW does not drop sniffed traffic, and `accept_ra=2` for IPv6).
+- **Per-device Bandwidth Throttling**: Set Download & Upload limits (KB/s) directly inside the Device window (Linux kernel `tc` HTB + Windows userspace token-bucket forwarder). Throttled devices are highlighted in **orange** in the main list.
+- **Multi-selection & Persistent Whitelist**: Select multiple devices (`Ctrl+Click`, `Shift+Click`, click-drag, or `Select All` / `Ctrl+A` for visible filtered rows) to kill/unkill together. Whitelist trusted devices via right-click menu or `DeviceWindow` to protect them from `Kill` / `Kill All` (**green** row highlight).
+- **Opt-in Auto-Kill for New Hosts & Online/Offline Timer**: Automatically block newly discovered non-whitelisted devices (**Settings → Auto-kill newly discovered devices**), and schedule per-device countdown timers (**Block for / Allow for**) inside `DeviceWindow`.
+- Live background device discovery (passively adds newly appearing devices via ARP, NDP, and DHCP without waiting for a manual scan).
+- Enhanced **URL / Traffic Watcher**:
+  - MAC-based capture capturing both IPv4 and rotating IPv6 privacy addresses.
+  - Explicit **IPv4 / IPv6 labels** and DNS query types (`DNS (IPv4 · A)`, `DNS (IPv6 · AAAA)`, `HTTPS (IPv4)`, `HTTPS (IPv6)`, `QUIC (IPv4)`, `QUIC (IPv6)`, `HTTP (IPv4)`, `DoT (IPv6)`, etc.).
+  - Passive **QUIC / HTTP/3 Initial SNI extraction** (UDP 443, RFC 9001 v1 & RFC 9369 v2) without MITM or certificates.
+  - Multi-segment TLS ClientHello reassembly (supports post-quantum ML-KEM/Kyber ClientHellos on modern iOS/macOS).
+  - Live filter bar, IPv4/IPv6/DNS/HTTPS/QUIC counters, **real-time Download/Upload speed graph**, Clear button, and CSV export.
+  - Every field in both tables and the device window is copyable (single-click, `Ctrl+C`, right-click Copy Cell / Copy Row).
+- Switch between available network interfaces.
+- Re-kill devices that changed their IP during block.
 - Remember killed devices before exit.
-- Start with windows.
-- Run minimized in the background.
+- Start with OS (Windows registry or Linux XDG autostart `.desktop`) and run minimized in tray.
 
 ## Limitations
-- ***Works only for Windows with English language (Temporary)***
-- Can only search for 255 devices (255.255.255.0 subnet masks)
-- Both scan types are manual.
+- Requires administrator/root privileges (or `CAP_NET_RAW` + `CAP_NET_ADMIN` on Linux) for packet capture/injection and forwarding.
+- Encrypted transports (DoH, iCloud Private Relay, ECH / Encrypted Client Hello) hide inner hostnames.
+- Active ARP and Ping scans are manual (passive background discovery automatically picks up newly active devices via ARP/NDP/DHCP).
 
 ## Download
 - GitHub:
@@ -184,34 +198,85 @@ One of it's main features is to use as low CPU and RAM usage as possible while o
     <td><samp>-</samp></td>
   </tr>
 </table>
+
+### Device Row Colors
+
+| Row Color | Meaning |
+| :--- | :--- |
+| 🟢 **Green** | **Your own device (`Me`) or Whitelisted** (protected from `Kill` and `Kill All`) |
+| 🟡 **Yellow** | **Watched** (URL / traffic watcher is actively capturing this device) |
+| 🟠 **Orange** | **Bandwidth-limited** (Download and/or Upload speed is actively throttled) |
+| 🔴 **Red** | **Killed** (blocked from internet access via ARP/NDP spoofing) |
+| 🟣 **Purple** | **Router / Gateway** (protected admin device) |
+| ⚪ **Default (no highlight)** | **Normal active device** (connected, not blocked, watched, or throttled) |
  
 ## Run From Source
+
+### Linux
+- **Requirements**:
+  - Python >= 3.10 (with `venv`)
+  - `iproute2` (`ip`), `iputils-ping` (`ping`), `libpcap`
+  - Qt6 runtime libraries (on Debian/Ubuntu/Parrot: `libxcb-cursor0`, `libxkbcommon-x11-0`, `libegl1`, `libgl1`)
+  - Root privileges (via `sudo` / `pkexec`) or `CAP_NET_RAW` + `CAP_NET_ADMIN` capabilities
+- **Setup**:
+  ```bash
+  python3 -m venv .venv
+  .venv/bin/pip install -r requirements.txt
+  ```
+- **Run**:
+  ```bash
+  ./run_linux.sh
+  ```
+  - Pass `--no-elevate --no-priv-check` to inspect the UI without root privileges (network actions require root/capabilities).
+  - Alternatively, grant capabilities once to avoid `sudo` on every launch:
+    ```bash
+    sudo setcap cap_net_raw,cap_net_admin=eip "$(readlink -f .venv/bin/python)"
+    ```
+- **Build `.deb` installer**:
+  ```bash
+  .venv/bin/pip install pyinstaller
+  ./build_linux.sh --no-pause
+  ```
+  Creates `output/elmocut_<version>_<arch>.deb` (includes `.desktop` entry and `pkexec` Polkit policy).
+- **Config location**: `~/.config/elmocut/elmocut.json` (override with `ELMOCUT_CONFIG_DIR`).
+- **Autostart**: `~/.config/autostart/elmocut.desktop`.
+- **Tests**:
+  ```bash
+  .venv/bin/pip install pytest
+  QT_QPA_PLATFORM=offscreen .venv/bin/pytest -v
+  ```
+
+### Windows
  - Install requirements via pip: `pip install -r requirements.txt`
- - Ensure that `pyuic5` is in PATH
- - Click on `RUN.bat`
+ - Ensure that `pyuic6` is in PATH
+ - Click on `run_windows.bat`
 
 ## Build From Source
- - **Required**:
+- **Linux (`.deb` + bundle)**:
+  - Install `pyinstaller` (`pip install pyinstaller`) and ensure `dpkg-deb` is available
+  - Run `./build_linux.sh` (calls `build.py`)
+- **Windows (`.exe` + Inno Setup installer)**:
+  - **Required**:
     - PyInstaller: `pip install pyinstaller`
     - MinGW-w64 gcc compiler: [Download](https://netix.dl.sourceforge.net/project/mingw-w64/Toolchains%20targetting%20Win32/Personal%20Builds/mingw-builds/installer/mingw-w64-install.exe)
- - **Optionals**:
+  - **Optionals**:
     - UPX: [Download](https://github.com/upx/upx/releases/download/v3.96/upx-3.96-win64.zip)
     - Inno Setup: [Download](https://files.jrsoftware.org/is/6/innosetup-6.0.3.exe)
 
 ***Make sure that all of the above are in PATH in order to build elmoCut without issues***
 
-Now run: `BUILD.bat`
+Now run: `build_windows.bat`
 
 
 ## TODO
-* [ ] Work properly on any Windows language.
-* [ ] Control download and upload limit of connected devices.
+* [x] ***Work properly on any Windows language.***
+* [x] ***Control download and upload limit of connected devices.***
 * [ ] Protect elmoCut user from other spoofers.
 * [x] ***Select between available interfaces.***
 * [x] ***Dump traffic from any device.***
 * [ ] Background live connection checker.
-* [ ] Background live devices discovery.
-* [ ] Extend scan for all subnet masks.
+* [x] ***Background live devices discovery.***
+* [x] ***Extend scan for all subnet masks.***
 
 ## Donation
 If you find this project helpful, you can give me a cup of coffee :) 
