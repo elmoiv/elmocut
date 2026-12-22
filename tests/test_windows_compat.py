@@ -158,15 +158,19 @@ def test_windows_dual_stack_forwarding_calls_ipv4_and_ipv6():
          patch('subprocess.run', side_effect=fake_run), \
          patch('time.sleep'):
         assert ElmoDivert.is_ip_forwarding_enabled('WLAN') is True
+        assert ElmoDivert.is_ipv6_forwarding_enabled('WLAN') is True
+        assert all('"' not in arg for c in calls if c[0] == 'netsh' for arg in c)
         calls.clear()
         ElmoDivert.enable_ip_forwarding('WLAN')
         assert any('ipv4' in c and 'forwarding=enabled' in c for c in calls)
         assert any('ipv6' in c and 'forwarding=enabled' in c for c in calls)
+        assert all('"' not in arg for c in calls if c[0] == 'netsh' for arg in c)
 
         calls.clear()
         ElmoDivert.disable_ip_forwarding('WLAN')
         assert any('ipv4' in c and 'forwarding=disabled' in c for c in calls)
         assert any('ipv6' in c and 'forwarding=disabled' in c for c in calls)
+        assert all('"' not in arg for c in calls if c[0] == 'netsh' for arg in c)
 
 
 def test_msg_box_argument_order_and_elmocut_calls(qapp):

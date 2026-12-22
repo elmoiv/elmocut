@@ -276,7 +276,7 @@ class ElmoDivert:
 
         try:
             result = subprocess.run(
-                ['netsh', 'interface', 'ipv4', 'show', 'interface', f'"{interface}"'],
+                ['netsh', 'interface', 'ipv4', 'show', 'interface', interface],
                 capture_output=True, text=True, check=False, **_no_window_kwargs()
             )
             if result.returncode == 0:
@@ -291,7 +291,7 @@ class ElmoDivert:
         v6_enabled = False
         try:
             res6 = subprocess.run(
-                ['netsh', 'interface', 'ipv6', 'show', 'interface', f'"{interface}"'],
+                ['netsh', 'interface', 'ipv6', 'show', 'interface', interface],
                 capture_output=True, text=True, check=False, **_no_window_kwargs()
             )
             if res6.returncode == 0:
@@ -327,7 +327,7 @@ class ElmoDivert:
 
         try:
             res6 = subprocess.run(
-                ['netsh', 'interface', 'ipv6', 'show', 'interface', f'"{interface}"'],
+                ['netsh', 'interface', 'ipv6', 'show', 'interface', interface],
                 capture_output=True, text=True, check=False, **_no_window_kwargs()
             )
             if res6.returncode == 0:
@@ -426,7 +426,7 @@ class ElmoDivert:
 
         try:
             subprocess.run(
-                ['netsh', 'interface', 'ipv4', 'set', 'interface', f'"{interface}"', 'forwarding=enabled'],
+                ['netsh', 'interface', 'ipv4', 'set', 'interface', interface, 'forwarding=enabled'],
                 check=True, capture_output=True, **_no_window_kwargs()
             )
             print(f"[2] IPv4 interface '{interface}' forwarding enabled")
@@ -435,7 +435,7 @@ class ElmoDivert:
 
         try:
             subprocess.run(
-                ['netsh', 'interface', 'ipv6', 'set', 'interface', f'"{interface}"', 'forwarding=enabled'],
+                ['netsh', 'interface', 'ipv6', 'set', 'interface', interface, 'forwarding=enabled'],
                 check=True, capture_output=True, **_no_window_kwargs()
             )
             print(f"[3] IPv6 interface '{interface}' forwarding enabled")
@@ -493,7 +493,7 @@ class ElmoDivert:
 
         try:
             subprocess.run(
-                ['netsh', 'interface', 'ipv4', 'set', 'interface', f'"{interface}"', 'forwarding=disabled'],
+                ['netsh', 'interface', 'ipv4', 'set', 'interface', interface, 'forwarding=disabled'],
                 check=True, capture_output=True, **_no_window_kwargs()
             )
             print(f"[2] IPv4 interface '{interface}' forwarding disabled")
@@ -502,7 +502,7 @@ class ElmoDivert:
 
         try:
             subprocess.run(
-                ['netsh', 'interface', 'ipv6', 'set', 'interface', f'"{interface}"', 'forwarding=disabled'],
+                ['netsh', 'interface', 'ipv6', 'set', 'interface', interface, 'forwarding=disabled'],
                 check=True, capture_output=True, **_no_window_kwargs()
             )
             print(f"[3] IPv6 interface '{interface}' forwarding disabled")
