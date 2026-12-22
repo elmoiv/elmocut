@@ -522,9 +522,9 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
                     'Click to switch to Watch mode.'
                 )
             self.btnModeBadge.setStyleSheet(
-                'QPushButton { border: 1px solid #238636; border-radius: 4px; '
-                'padding: 3px 8px; background-color: rgba(35, 134, 54, 0.18); '
-                'color: #3fb950; font-weight: bold; }'
+                'QPushButton { border: 1px solid #da3633; border-radius: 4px; '
+                'padding: 3px 8px; background-color: rgba(218, 54, 51, 0.18); '
+                'color: #f85149; font-weight: bold; }'
             )
 
     def toggle_ip_forwarding_mode(self):
