@@ -562,7 +562,12 @@ class Scanner:
         """
         Ping a specific IP with native ping command
         """
-        terminal(CMD_PING_DEVICE(ip), decode=False, quiet=True)
+        if IS_LINUX and self.iface and self.iface.name and self.iface.name != 'NULL':
+            ping_cmd = _find_cmd('ping')
+            cmd = f'{shlex.quote(ping_cmd)} -I {shlex.quote(self.iface.name)} -c 1 -W 1 {shlex.quote(ip)}'
+        else:
+            cmd = CMD_PING_DEVICE(ip)
+        terminal(cmd, decode=False, quiet=True)
         with self.__ping_lock:
             self.__ping_done += 1
 

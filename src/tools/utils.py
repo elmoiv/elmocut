@@ -13,7 +13,7 @@ from socket import create_connection
 from subprocess import check_output, CalledProcessError
 from threading import Thread
 
-from scapy.all import conf, get_if_list, get_if_hwaddr, get_if_addr, getmacbyip
+from scapy.all import ARP, Ether, conf, get_if_list, get_if_hwaddr, get_if_addr, getmacbyip, srp
 
 from models.ifaces import NetFace
 from constants import *
@@ -1146,9 +1146,10 @@ def get_gateway_mac(iface_ip, router_ip, iface_name=None):
     if mac:
         return mac
 
-    # Step 3: Trigger ARP resolution via single quiet ping and re-read
+    # Step 3: Trigger ARP resolution via single quiet ping (bound to iface_name so VPN/TUN routes don't hijack it)
     ping_cmd = _find_cmd('ping')
-    terminal(f'{shlex.quote(ping_cmd)} -c 1 -W 1 {shlex.quote(router_ip)}', decode=False, quiet=True)
+    iface_flag = f' -I {shlex.quote(iface_name)}' if (iface_name and iface_name != 'NULL') else ''
+    terminal(f'{shlex.quote(ping_cmd)}{iface_flag} -c 1 -W 1 {shlex.quote(router_ip)}', decode=False, quiet=True)
     mac = _parse_neigh_mac(terminal(neigh_cmd, quiet=True), target_ip=router_ip)
     if mac:
         return mac
@@ -1157,12 +1158,26 @@ def get_gateway_mac(iface_ip, router_ip, iface_name=None):
         return mac
 
     # Step 4: Scapy ARP fallback (requires CAP_NET_RAW / root)
+    # Bind explicitly to iface_name via srp so Scapy's route lookup never picks a POINTOPOINT/VPN TUN interface.
     try:
-        scapy_mac = getmacbyip(router_ip)
-        if scapy_mac:
-            scapy_mac = good_mac(scapy_mac)
-            if _MAC_RE.match(scapy_mac) and scapy_mac != _ZERO_MAC:
-                return scapy_mac
+        if iface_name and iface_name != 'NULL':
+            ans, _ = srp(
+                Ether(dst=GLOBAL_MAC) / ARP(pdst=router_ip),
+                iface=iface_name,
+                timeout=1,
+                verbose=0,
+            )
+            for _, reply in ans:
+                if reply.haslayer(ARP):
+                    cand = good_mac(reply[ARP].hwsrc)
+                    if _MAC_RE.match(cand) and cand != _ZERO_MAC:
+                        return cand
+        else:
+            scapy_mac = getmacbyip(router_ip)
+            if scapy_mac:
+                scapy_mac = good_mac(scapy_mac)
+                if _MAC_RE.match(scapy_mac) and scapy_mac != _ZERO_MAC:
+                    return scapy_mac
     except Exception:
         pass
 

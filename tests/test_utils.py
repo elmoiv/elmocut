@@ -133,8 +133,26 @@ def test_get_gateway_mac_handles_missing_and_fallback():
     with patch('tools.utils.terminal', side_effect=fake_term_v6_gw), \
          patch('tools.utils._parse_proc_arp_mac', return_value=None), \
          patch('tools.utils.get_gateway_ipv6', return_value='fe80::2'), \
+         patch('tools.utils.srp', side_effect=PermissionError('no cap')), \
          patch('tools.utils.getmacbyip', side_effect=PermissionError('no cap')):
         assert utils.get_gateway_mac('192.168.1.5', '192.168.1.1', 'eth0') == 'D4:24:DD:0E:C9:2B'
+
+    # Interface-bound ping (-I eth0) and srp(..., iface='eth0') avoid VPN/TUN route hijacking
+    from scapy.all import ARP, Ether
+    seen_cmds = []
+
+    def fake_term_rec(cmd, **kwargs):
+        seen_cmds.append(cmd)
+        return ''
+
+    arp_reply = Ether(src='AA:BB:CC:DD:EE:01') / ARP(op=2, hwsrc='AA:BB:CC:DD:EE:01', psrc='192.168.1.1')
+    with patch('tools.utils.terminal', side_effect=fake_term_rec), \
+         patch('tools.utils._parse_proc_arp_mac', return_value=None), \
+         patch('tools.utils.srp', return_value=([(None, arp_reply)], [])) as mock_srp, \
+         patch('tools.utils.getmacbyip', side_effect=AssertionError('must not use global getmacbyip when iface is known')):
+        assert utils.get_gateway_mac('192.168.1.5', '192.168.1.1', 'eth0') == 'AA:BB:CC:DD:EE:01'
+    assert any('-I eth0' in c for c in seen_cmds)
+    assert mock_srp.call_args.kwargs['iface'] == 'eth0'
 
 
 def test_is_connected_offline_and_null():
