@@ -268,3 +268,40 @@ def test_bandwidth_limiter_stop_without_restore_skips_arp_restore():
         t = lim.stop(restore=False)
         t.join(timeout=3)
         mock_restore.assert_not_called()
+
+
+def test_linux_tc_get_class_bytes_and_ack_pacing():
+    mgr = TrafficControlManager()
+    calls = []
+    tc_stats_out = (
+        "class htb 1:10 parent 1: rate 800Kbit ceil 800Kbit\n"
+        " Sent 0 bytes 0 pkt (dropped 0, overlimits 0 requeues 0)\n"
+        "class htb 1:11 parent 1: rate 400Kbit ceil 400Kbit\n"
+        " Sent 12345 bytes 99 pkt\n"
+    )
+
+    def fake_run(cmd, check=False, capture_output=True, text=True):
+        calls.append(cmd)
+        if '-s' in cmd and 'class' in cmd:
+            return SimpleNamespace(returncode=0, stdout=tc_stats_out, stderr='')
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    with patch('networking.limiter._find_cmd', return_value='tc'), \
+         patch('networking.limiter.subprocess.run', side_effect=fake_run):
+        mgr.apply_limits(
+            'wlp2s0', '11:22:33:44:55:66', '192.168.1.20', ['2a02::20'],
+            download_kbps=175, upload_kbps=0,
+        )
+        assert mgr.get_class_bytes('wlp2s0', '11:22:33:44:55:66') == 0
+
+        calls.clear()
+        mgr.set_ack_pacing('wlp2s0', '11:22:33:44:55:66', '192.168.1.20', ['2a02::20'], 175)
+        joined = [' '.join(c) for c in calls]
+        assert any('classid 1:12 htb rate 40kbit ceil 40kbit' in s for s in joined)
+        assert any('match ip src 192.168.1.20/32 match u16 0x0000 0xff80 at 2 flowid 1:12' in s for s in joined)
+        assert any('match ip6 src 2a02::20/128 match u16 0x0000 0xff80 at 4 flowid 1:12' in s for s in joined)
+
+        calls.clear()
+        mgr.clear_ack_pacing('wlp2s0', '11:22:33:44:55:66')
+        joined = [' '.join(c) for c in calls]
+        assert any('class del dev wlp2s0 parent 1: classid 1:12' in s for s in joined)
