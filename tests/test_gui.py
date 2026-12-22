@@ -90,6 +90,11 @@ def test_show_devices_colors_and_clamped_counts(qapp, isolate_settings):
         win.ScanThread_Reciever()
     assert win._columns_auto_sized is True
     assert win.tableScan.columnWidth(3) > win.tableScan.columnWidth(0)  # Long vendor > IPv4
+    win.resize(1300, win.height())
+    qapp.processEvents()
+    w0_wide = win.tableScan.columnWidth(0)
+    w1_wide = win.tableScan.columnWidth(1)
+    assert w0_wide > 90 and w1_wide > 90
     win.tableScan.setColumnWidth(0, 175)
     win.resizeEvent()
     assert win.tableScan.columnWidth(0) != 175

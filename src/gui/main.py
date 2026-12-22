@@ -523,13 +523,18 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
                 excess -= cut
             total = sum(widths)
 
+        if avail > total and total > 0 and col_count > 0:
+            # Distribute extra viewport width proportionally across all columns
+            extra = avail - total
+            added = 0
+            for i in range(col_count):
+                share = (extra * widths[i]) // total
+                widths[i] += share
+                added += share
+            widths[-1] += (extra - added)
+
         for i, w in enumerate(widths):
             self.tableScan.setColumnWidth(i, w)
-
-        if avail > total and col_count > 0:
-            # Give remaining space to the last column (Hostname / Nickname)
-            last = col_count - 1
-            self.tableScan.setColumnWidth(last, widths[last] + (avail - total))
         self.tableScan.horizontalScrollBar().setValue(0)
 
     def closeEvent(self, event):
