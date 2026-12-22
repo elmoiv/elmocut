@@ -178,8 +178,13 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.btnSelectFiltered.setToolTip("Select or deselect all visible non-admin devices (Ctrl+A)")
         self.btnSelectFiltered.clicked.connect(self.toggle_select_filtered)
 
+        self.btnModeBadge = QPushButton(parent=self.centralwidget)
+        self.btnModeBadge.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btnModeBadge.clicked.connect(self.toggle_ip_forwarding_mode)
+
         search_bar.addWidget(self.txtSearch, 1)
         search_bar.addWidget(self.btnSelectFiltered)
+        search_bar.addWidget(self.btnModeBadge)
 
         self.gridLayout.removeWidget(self.tableScan)
         self.gridLayout.removeWidget(self.lblleft)
@@ -350,6 +355,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         stored = get_settings('ip_forwarding')
 
         self.ip_forwarding_enabled = actual
+        self.update_mode_badge()
 
         if actual != stored:
             set_settings('ip_forwarding', actual)
@@ -436,6 +442,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         ElmoDivert.enable_ip_forwarding(self.scanner.iface.name)
         set_settings('ip_forwarding', True)
         self.ip_forwarding_enabled = True
+        self.settings_window.chkIpForwarding.setChecked(True)
+        self.update_mode_badge()
         self.killer.unkill_all(restore=True)
         set_settings('killed', [])
         if not IS_LINUX:
@@ -462,11 +470,69 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         ElmoDivert.disable_ip_forwarding(self.scanner.iface.name)
         set_settings('ip_forwarding', False)
         self.ip_forwarding_enabled = False
+        self.settings_window.chkIpForwarding.setChecked(False)
+        self.update_mode_badge()
         self.stop_all_watching()
         if IS_LINUX:
             self.stop_all_throttling()
 
         return True
+
+    def update_mode_badge(self):
+        """Refresh the clickable IP-forwarding mode indicator in the main window."""
+        if not hasattr(self, 'btnModeBadge'):
+            return
+        if self.ip_forwarding_enabled:
+            if IS_LINUX:
+                self.btnModeBadge.setText('Mode: Watch / Limit (Fwd ON)')
+                self.btnModeBadge.setToolTip(
+                    'IP Forwarding is ON.\n'
+                    '• URL Watcher & Bandwidth Limit: Ready\n'
+                    '• Kill / Auto-Kill: Disabled\n\n'
+                    'Click to switch to Kill mode.'
+                )
+            else:
+                self.btnModeBadge.setText('Mode: Watch (Fwd ON)')
+                self.btnModeBadge.setToolTip(
+                    'IP Forwarding is ON.\n'
+                    '• URL Watcher: Ready\n'
+                    '• Kill / Auto-Kill & Bandwidth Limit: Require Forwarding OFF\n\n'
+                    'Click to switch to Kill mode.'
+                )
+            self.btnModeBadge.setStyleSheet(
+                'QPushButton { border: 1px solid #1f6feb; border-radius: 4px; '
+                'padding: 3px 8px; background-color: rgba(31, 111, 235, 0.18); '
+                'color: #58a6ff; font-weight: bold; }'
+            )
+        else:
+            self.btnModeBadge.setText('Mode: Kill (Fwd OFF)')
+            if IS_LINUX:
+                self.btnModeBadge.setToolTip(
+                    'IP Forwarding is OFF.\n'
+                    '• Kill / Auto-Kill: Ready\n'
+                    '• URL Watcher & Bandwidth Limit: Require Forwarding ON\n\n'
+                    'Click to switch to Watch / Limit mode.'
+                )
+            else:
+                self.btnModeBadge.setText('Mode: Kill / Limit (Fwd OFF)')
+                self.btnModeBadge.setToolTip(
+                    'IP Forwarding is OFF.\n'
+                    '• Kill / Auto-Kill & Bandwidth Limit: Ready\n'
+                    '• URL Watcher: Requires Forwarding ON\n\n'
+                    'Click to switch to Watch mode.'
+                )
+            self.btnModeBadge.setStyleSheet(
+                'QPushButton { border: 1px solid #238636; border-radius: 4px; '
+                'padding: 3px 8px; background-color: rgba(35, 134, 54, 0.18); '
+                'color: #3fb950; font-weight: bold; }'
+            )
+
+    def toggle_ip_forwarding_mode(self):
+        """Toggle IP forwarding mode directly from the main window status badge."""
+        if self.ip_forwarding_enabled:
+            self.request_disable_ip_forwarding()
+        else:
+            self.request_enable_ip_forwarding()
 
     def _show_header_menu(self, pos):
         menu = QMenu(self)

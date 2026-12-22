@@ -779,3 +779,31 @@ def test_settings_auto_resize_persistence_and_watch_table_center(qapp, isolate_s
     dev_win.stop_throttling()
     fake_limiter.stop.assert_called_once_with(restore=True)
     win.tray_icon.hide()
+
+
+def test_main_window_mode_badge_updates_and_toggles(qapp, isolate_settings):
+    win, _ = _make_gui(qapp)
+
+    # Default ip_forwarding=False -> Kill mode badge
+    assert win.ip_forwarding_enabled is False
+    assert 'Kill' in win.btnModeBadge.text()
+    assert 'Fwd OFF' in win.btnModeBadge.text()
+
+    # Clicking badge prompts and switches to Forwarding ON
+    with patch('gui.main.MsgType.WARN', return_value=Buttons.YES), \
+         patch('gui.main.ElmoDivert.enable_ip_forwarding') as mock_en:
+        win.btnModeBadge.click()
+    mock_en.assert_called_once()
+    assert win.ip_forwarding_enabled is True
+    assert 'Fwd ON' in win.btnModeBadge.text()
+    assert win.settings_window.chkIpForwarding.isChecked() is True
+
+    # Clicking again prompts and switches back to Forwarding OFF
+    with patch('gui.main.MsgType.WARN', return_value=Buttons.YES), \
+         patch('gui.main.ElmoDivert.disable_ip_forwarding') as mock_dis:
+        win.btnModeBadge.click()
+    mock_dis.assert_called_once()
+    assert win.ip_forwarding_enabled is False
+    assert 'Fwd OFF' in win.btnModeBadge.text()
+    assert win.settings_window.chkIpForwarding.isChecked() is False
+    win.tray_icon.hide()

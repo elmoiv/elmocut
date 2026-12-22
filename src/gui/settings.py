@@ -163,6 +163,7 @@ class Settings(QMainWindow, Ui_MainWindow):
                 self.elmocut.ip_forwarding_enabled = actual
                 set_settings('ip_forwarding', actual)
                 self.chkIpForwarding.setChecked(actual)
+                self.elmocut.update_mode_badge()
                 self.elmocut.showDevices()
                 if not silent_apply:
                     MsgType.INFO(
@@ -201,6 +202,7 @@ class Settings(QMainWindow, Ui_MainWindow):
                 self.elmocut.ip_forwarding_enabled = actual
                 set_settings('ip_forwarding', actual)
                 self.chkIpForwarding.setChecked(actual)
+                self.elmocut.update_mode_badge()
                 self.elmocut.showDevices()
                 if not silent_apply:
                     MsgType.INFO(
@@ -313,6 +315,7 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.elmocut.remember = s['remember']
         self.elmocut.autoupdate = s['autoupdate']
         self.elmocut.ip_forwarding_enabled = s['ip_forwarding']
+        self.elmocut.update_mode_badge()
         self.elmocut.hide_dns_suffix = s.get('hide_dns_suffix', True)
         self.elmocut.whitelist = {m.upper() for m in s.get('whitelist', []) if m}
         self.elmocut.auto_kill_new = bool(s.get('auto_kill_new', False))
