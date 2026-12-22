@@ -77,6 +77,8 @@ def test_enable_and_disable_ip_forwarding_linux():
     assert ('/proc/sys/net/ipv4/conf/wlp2s0/forwarding', '1') in writes
     assert ('/proc/sys/net/ipv4/conf/wlp2s0/send_redirects', '0') in writes
     assert ('/proc/sys/net/ipv4/conf/all/send_redirects', '0') in writes
+    assert ('/proc/sys/net/ipv4/conf/wlp2s0/rp_filter', '0') in writes
+    assert ('/proc/sys/net/ipv4/conf/all/rp_filter', '0') in writes
     assert ('/proc/sys/net/ipv6/conf/wlp2s0/accept_ra', '2') in writes
     assert ('/proc/sys/net/ipv6/conf/all/forwarding', '1') in writes
     assert ('/proc/sys/net/ipv6/conf/wlp2s0/forwarding', '1') in writes
@@ -460,3 +462,53 @@ def test_quic_v1_v2_and_split_initial_extraction():
         ('cloudflare.com', 'QUIC (IPv6)'),
         ('split-quic.example.org', 'QUIC (IPv4)'),
     ]
+
+
+def test_ipv6_ndp_spoof_skipped_when_ipv6_forwarding_inactive_and_stop_restore_flag():
+    d = ElmoDivert(
+        victim_ip='192.168.1.20',
+        gateway_ip='192.168.1.1',
+        interface='wlp2s0',
+        victim_mac='11:22:33:44:55:66',
+        router_mac='AA:BB:CC:DD:EE:01',
+        my_mac='84:C5:A6:3A:F7:14',
+        victim_ipv6_addrs=['2a02::20', 'fe80::20'],
+        gateway_ipv6_addrs=['2a02::1', 'fe80::1'],
+    )
+
+    # IPv6 forwarding disabled -> no NDP spoof packets built
+    d._ipv6_spoof_enabled = False
+    d._build_arp_packets()
+    assert d._ndp_packets == []
+
+    # IPv6 forwarding enabled -> NDP spoof packets built
+    d._ipv6_spoof_enabled = True
+    d._build_arp_packets()
+    assert len(d._ndp_packets) == 4
+
+    # start() detects is_ipv6_forwarding_enabled() == False and sets flag False
+    with patch.object(ElmoDivert, 'is_ip_forwarding_enabled', return_value=True), \
+         patch.object(ElmoDivert, 'is_ipv6_forwarding_enabled', return_value=False), \
+         patch('networking.diverter._ensure_forward_firewall_rule'), \
+         patch.object(d, '_arp_spoof_worker'), \
+         patch.object(d, '_capture_worker'), \
+         patch.object(d, '_restore_arp') as mock_restore:
+        d.start()
+        assert d._ipv6_spoof_enabled is False
+        # stop(restore=False) must NOT call _restore_arp()
+        t = d.stop(restore=False)
+        t.join(timeout=3)
+        mock_restore.assert_not_called()
+
+    # is_ipv6_forwarding_enabled reads global + iface proc files on Linux
+    with patch('networking.diverter.IS_LINUX', True), \
+         patch('os.path.exists', return_value=True), \
+         patch('networking.diverter._read_proc_file', side_effect=['1', '1']):
+        assert ElmoDivert.is_ipv6_forwarding_enabled('wlp2s0') is True
+    with patch('networking.diverter.IS_LINUX', True), \
+         patch('os.path.exists', return_value=True), \
+         patch('networking.diverter._read_proc_file', side_effect=['1', '0']):
+        assert ElmoDivert.is_ipv6_forwarding_enabled('wlp2s0') is False
+    with patch('networking.diverter.IS_LINUX', True), \
+         patch('networking.diverter._read_proc_file', side_effect=['0']):
+        assert ElmoDivert.is_ipv6_forwarding_enabled('wlp2s0') is False

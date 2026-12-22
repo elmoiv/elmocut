@@ -175,6 +175,8 @@ class ElmoDivert:
         self._capture_thread = None
         self._stop_event = threading.Event()
         self._state_lock = threading.Lock()
+        self._ipv6_spoof_enabled = True
+        self._restore_on_stop = True
 
         self._to_victim = None
         self._to_victim_broadcast = None
@@ -311,6 +313,38 @@ class ElmoDivert:
         return status
 
     @staticmethod
+    def is_ipv6_forwarding_enabled(interface: str) -> bool:
+        """Check whether IPv6 forwarding is actually active on the current OS/interface."""
+        if IS_LINUX:
+            global_val = _read_proc_file('/proc/sys/net/ipv6/conf/all/forwarding')
+            if global_val != '1':
+                return False
+            if interface and interface != 'NULL':
+                iface_path = f'/proc/sys/net/ipv6/conf/{interface}/forwarding'
+                if os.path.exists(iface_path):
+                    return _read_proc_file(iface_path) == '1'
+            return True
+
+        try:
+            res6 = subprocess.run(
+                ['netsh', 'interface', 'ipv6', 'show', 'interface', f'"{interface}"'],
+                capture_output=True, text=True, check=False, **_no_window_kwargs()
+            )
+            if res6.returncode == 0:
+                for line in res6.stdout.splitlines():
+                    low = line.lower()
+                    if (
+                        'forwarding' in low
+                        or 'weiterleitung' in low
+                        or 'transfert' in low
+                        or 'reenv' in low
+                    ) and _is_forwarding_word_enabled(low):
+                        return True
+        except Exception as e:
+            print(f"[Check] netsh ipv6 interface check failed: {e}")
+        return False
+
+    @staticmethod
     def enable_ip_forwarding(interface: str):
         """Enable dual-stack IPv4 + IPv6 forwarding and temporary firewall FORWARD rules."""
         print("Enabling dual-stack IP forwarding...")
@@ -340,6 +374,13 @@ class ElmoDivert:
             all_redir = '/proc/sys/net/ipv4/conf/all/send_redirects'
             if os.path.exists(all_redir):
                 _write_proc_file(all_redir, '0')
+            if interface and interface != 'NULL':
+                iface_rp = f'/proc/sys/net/ipv4/conf/{interface}/rp_filter'
+                if os.path.exists(iface_rp):
+                    _write_proc_file(iface_rp, '0')
+            all_rp = '/proc/sys/net/ipv4/conf/all/rp_filter'
+            if os.path.exists(all_rp):
+                _write_proc_file(all_rp, '0')
 
             # IPv6 forwarding (set accept_ra=2 BEFORE enabling forwarding so default route stays!)
             if interface and interface != 'NULL':
@@ -522,7 +563,7 @@ class ElmoDivert:
                 hwdst=self.router_mac, pdst=self.gateway_ip
             )
 
-        self._ndp_packets = self._build_ndp_packets(restore=False)
+        self._ndp_packets = self._build_ndp_packets(restore=False) if self._ipv6_spoof_enabled else []
 
     def _restore_arp(self):
         if not self.interface or self.interface == 'NULL':
@@ -545,7 +586,8 @@ class ElmoDivert:
                 )
             )
 
-        restore_packets.extend(self._build_ndp_packets(restore=True))
+        if self._ipv6_spoof_enabled:
+            restore_packets.extend(self._build_ndp_packets(restore=True))
 
         try:
             for _ in range(3):
@@ -846,6 +888,13 @@ class ElmoDivert:
                 # Always ensure temporary firewall FORWARD rule is present even if forwarding was already on
                 _ensure_forward_firewall_rule(self.interface, allow=True)
 
+            self._ipv6_spoof_enabled = ElmoDivert.is_ipv6_forwarding_enabled(self.interface)
+            if not self._ipv6_spoof_enabled:
+                print(
+                    f"[ElmoDivert] IPv6 forwarding is not active on '{self.interface}'; "
+                    "skipping IPv6 NDP spoofing to avoid breaking IPv6 DNS."
+                )
+
             self._spoof_thread = threading.Thread(target=self._arp_spoof_worker, daemon=True)
             self._capture_thread = threading.Thread(target=self._capture_worker, daemon=True)
 
@@ -855,7 +904,7 @@ class ElmoDivert:
             self._running = True
             print("ElmoDivert started.")
 
-    def _stop_impl(self):
+    def _stop_impl(self, restore: bool = True):
         with self._state_lock:
             if not self._running:
                 return
@@ -869,7 +918,8 @@ class ElmoDivert:
         if spoof_t and spoof_t.is_alive() and spoof_t is not threading.current_thread():
             spoof_t.join(timeout=3)
 
-        self._restore_arp()
+        if restore:
+            self._restore_arp()
 
         with self._state_lock:
             self._running = False
@@ -882,8 +932,8 @@ class ElmoDivert:
                 pass
 
     @threaded
-    def stop(self):
-        self._stop_impl()
+    def stop(self, restore: bool = True):
+        self._stop_impl(restore=restore)
 
     def is_running(self) -> bool:
         with self._state_lock:

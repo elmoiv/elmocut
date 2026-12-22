@@ -80,12 +80,21 @@ def test_show_devices_colors_and_clamped_counts(qapp, isolate_settings):
     assert win.tableScan.item(1, 0).toolTip() == 'Type: Me · Your own device (protected)'
     assert win.tableScan.item(2, 0).toolTip() == 'Type: User · Killed (internet access blocked)'
     assert win.tableScan.item(3, 0).toolTip() == 'Type: User · Watched (URL/traffic watcher active)'
-    assert win.tableScan.item(0, 0).textAlignment() & 0x0001  # AlignLeft
-    # Content-based auto-sizing runs once on first ScanThread_Reciever and is not overwritten on resize
+    from PyQt6.QtCore import Qt
+
+    assert win.tableScan.item(0, 0).textAlignment() == int(Qt.AlignmentFlag.AlignCenter)
+    assert win.tableScan.horizontalHeader().defaultAlignment() == Qt.AlignmentFlag.AlignCenter
+    # Auto-resize defaults to True: resizeEvent re-fits columns automatically
+    assert win.auto_resize is True
     with patch.object(win, 'processDevices'):
         win.ScanThread_Reciever()
     assert win._columns_auto_sized is True
     assert win.tableScan.columnWidth(3) > win.tableScan.columnWidth(0)  # Long vendor > IPv4
+    win.tableScan.setColumnWidth(0, 175)
+    win.resizeEvent()
+    assert win.tableScan.columnWidth(0) != 175
+    # Disabling auto-resize preserves manual column widths across resizeEvent
+    win.auto_resize = False
     win.tableScan.setColumnWidth(0, 175)
     win.resizeEvent()
     assert win.tableScan.columnWidth(0) == 175
@@ -721,4 +730,47 @@ def test_device_window_throttle_and_orange_highlight(qapp, isolate_settings):
     assert devices[2].mac not in win.throttled_devices
     assert dev_win.btnStopThrottle.isEnabled() is False
     assert dev_win.btnStartThrottle.text() == 'Limit'
+    win.tray_icon.hide()
+
+
+def test_settings_auto_resize_persistence_and_watch_table_center(qapp, isolate_settings):
+    from PyQt6.QtCore import Qt
+
+    win, _ = _make_gui(qapp)
+    devices = _sample_devices()
+    win.scanner.devices = devices
+    win.showDevices()
+
+    # Checkbox exists, defaults to True, and persists False/True to settings
+    assert win.settings_window.chkAutoResize.isChecked() is True
+    win.settings_window.chkAutoResize.setChecked(False)
+    win.settings_window.Apply(silent_apply=True)
+    assert get_settings('auto_resize') is False
+    assert win.auto_resize is False
+
+    win.settings_window.chkAutoResize.setChecked(True)
+    win.settings_window.Apply(silent_apply=True)
+    assert get_settings('auto_resize') is True
+    assert win.auto_resize is True
+
+    # DeviceWindow URL watch table header and cells are centered
+    win.tableScan.selectRow(2)
+    win.deviceDoubleClicked()
+    dev_win = win.device_windows[devices[2].mac]
+    assert dev_win.tableUrlWatch.horizontalHeader().defaultAlignment() == Qt.AlignmentFlag.AlignCenter
+    dev_win._handle_device_watched('example.com', 'DNS (IPv4 · A)')
+    for col in range(3):
+        assert dev_win.tableUrlWatch.item(0, col).textAlignment() == int(Qt.AlignmentFlag.AlignCenter)
+
+    # Stopping watcher while limiter is still active skips ARP restore
+    fake_divert = MagicMock()
+    fake_limiter = MagicMock()
+    win.watched_devices[devices[2].mac] = fake_divert
+    win.throttled_devices[devices[2].mac] = fake_limiter
+    dev_win.stop_watching()
+    fake_divert.stop.assert_called_once_with(restore=False)
+
+    # Stopping limiter when watcher is gone restores ARP
+    dev_win.stop_throttling()
+    fake_limiter.stop.assert_called_once_with(restore=True)
     win.tray_icon.hide()

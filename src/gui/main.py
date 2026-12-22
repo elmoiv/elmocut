@@ -115,6 +115,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self._schedule_timer.timeout.connect(self._tick_device_timers)
         self._auto_live_discovery = False
         self._columns_auto_sized = False
+        self.auto_resize = True
         self.scanner = Scanner(self)
         self.killer = Killer()
 
@@ -220,9 +221,9 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.tableScan.setHorizontalHeaderLabels(TABLE_HEADER_LABELS)
         self.tableScan.horizontalHeader().setMinimumSectionSize(90)
         self.tableScan.horizontalHeader().setDefaultSectionSize(120)
-        self.tableScan.horizontalHeader().setDefaultAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        )
+        self.tableScan.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.tableScan.horizontalHeader().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tableScan.horizontalHeader().customContextMenuRequested.connect(self._show_header_menu)
         self.tableScan.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.tableScan.setHorizontalScrollMode(self.tableScan.ScrollMode.ScrollPerPixel)
         self.tableScan.setShowGrid(False)
@@ -467,9 +468,32 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
         return True
 
-    def resizeEvent(self, event=True):
-        """Preserve user-adjusted column widths across window resizes."""
-        if not self._columns_auto_sized:
+    def _show_header_menu(self, pos):
+        menu = QMenu(self)
+        act_auto = QAction('Auto-resize columns', menu)
+        act_auto.setCheckable(True)
+        act_auto.setChecked(self.auto_resize)
+
+        def _toggle(checked):
+            self.auto_resize = bool(checked)
+            set_settings('auto_resize', self.auto_resize)
+            if hasattr(self, 'settings_window') and hasattr(self.settings_window, 'chkAutoResize'):
+                self.settings_window.chkAutoResize.setChecked(self.auto_resize)
+            self.apply_table_auto_resize()
+
+        act_auto.toggled.connect(_toggle)
+        menu.addAction(act_auto)
+        menu.exec(self.tableScan.horizontalHeader().mapToGlobal(pos))
+
+    def apply_table_auto_resize(self):
+        if self.auto_resize:
+            self.auto_size_columns()
+
+    def resizeEvent(self, event=None):
+        """Fit scan table columns when auto-resize is enabled; otherwise preserve manual widths."""
+        if event is not None and not isinstance(event, bool):
+            super().resizeEvent(event)
+        if self.auto_resize or not self._columns_auto_sized:
             self.auto_size_columns()
 
     def auto_size_columns(self):
@@ -735,7 +759,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
     def fillTableCell(self, row, column, text, colors=[], tooltip=None, italic=False):
         ql = QTableWidgetItem()
         ql.setText(text)
-        ql.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        ql.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
         if italic:
             font = ql.font()
@@ -924,6 +948,8 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
 
         # Show selected cell data
         self.lblcenter.setText('Nothing Selected')
+        if self.auto_resize and self.scanner.devices:
+            self.auto_size_columns()
         self.tableScan.horizontalScrollBar().setValue(0)
         if hasattr(self, 'txtSearch') and self.txtSearch.text().strip():
             self.filterDevices(self.txtSearch.text())
@@ -1212,7 +1238,7 @@ class ElmoCut(QMainWindow, Ui_MainWindow):
         self.centralwidget.setEnabled(True)
         self.pgbar.setVisible(False)
         self.processDevices()
-        if not self._columns_auto_sized and self.scanner.devices:
+        if (self.auto_resize or not self._columns_auto_sized) and self.scanner.devices:
             self.auto_size_columns()
             self._columns_auto_sized = True
         if self._auto_live_discovery:

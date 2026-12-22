@@ -34,6 +34,35 @@ from networking.diverter import ElmoDivert, _ensure_forward_firewall_rule, _pick
 from tools.utils import _find_cmd, _is_valid_ipv4, threaded
 
 
+def _is_exempt_control_packet(pkt) -> bool:
+    """
+    Identify DNS and essential network-control packets that must NEVER be
+    throttled or dropped by bandwidth limiting:
+    - DNS (UDP/TCP port 53)
+    - DNS-over-TLS / DoT (TCP port 853)
+    - DHCPv4 / DHCPv6 (UDP ports 67, 68, 546, 547)
+    - ICMPv4 (Path MTU / unreachable)
+    - ICMPv6 (NDP NS/NA/RS/RA, Packet Too Big)
+    """
+    if pkt.haslayer(UDP):
+        sport = int(pkt[UDP].sport)
+        dport = int(pkt[UDP].dport)
+        if 53 in (sport, dport):
+            return True
+        if sport in (67, 68, 546, 547) or dport in (67, 68, 546, 547):
+            return True
+    if pkt.haslayer(TCP):
+        sport = int(pkt[TCP].sport)
+        dport = int(pkt[TCP].dport)
+        if 53 in (sport, dport) or 853 in (sport, dport):
+            return True
+    if pkt.haslayer(IP) and int(pkt[IP].proto) == 1:
+        return True
+    if pkt.haslayer(IPv6) and int(pkt[IPv6].nh) == 58:
+        return True
+    return False
+
+
 def _is_download_ack_packet(pkt) -> bool:
     """
     Identify upstream packets that pace downstream downloads via congestion
@@ -96,6 +125,8 @@ class TrafficControlManager:
         self._allocations: dict[str, dict[str, tuple[int, int]]] = {}
         # interface -> next class id to allocate (even = dl, odd = ul)
         self._next_id: dict[str, int] = {}
+        # interfaces with high-priority DNS/DHCP/ICMP bypass rules installed
+        self._exempt_installed: set[str] = set()
 
     @staticmethod
     def _run_tc(args: list[str], check: bool = False) -> subprocess.CompletedProcess:
@@ -115,6 +146,47 @@ class TrafficControlManager:
             'parent', '1:', 'classid', '1:999',
             'htb', 'rate', '1000mbit', 'ceil', '1000mbit',
         ])
+        if interface not in self._exempt_installed:
+            self._install_exempt_filters(interface)
+            self._exempt_installed.add(interface)
+
+    def _install_exempt_filters(self, interface: str):
+        """
+        Install high-priority unthrottled `u32` filters (prio 1 = IPv4, prio 2 = IPv6)
+        routing DNS, DHCP, ICMP, and ICMPv6 directly to class 1:999 so bandwidth
+        limits (per-device filters at prio >= 10) never starve DNS or NDP.
+        """
+        v4_matches = [
+            ['match', 'ip', 'protocol', '1', '0xff'],
+            ['match', 'ip', 'protocol', '17', '0xff', 'match', 'ip', 'dport', '53', '0xffff'],
+            ['match', 'ip', 'protocol', '17', '0xff', 'match', 'ip', 'sport', '53', '0xffff'],
+            ['match', 'ip', 'protocol', '6', '0xff', 'match', 'ip', 'dport', '53', '0xffff'],
+            ['match', 'ip', 'protocol', '6', '0xff', 'match', 'ip', 'sport', '53', '0xffff'],
+            ['match', 'ip', 'protocol', '17', '0xff', 'match', 'ip', 'dport', '67', '0xffff'],
+            ['match', 'ip', 'protocol', '17', '0xff', 'match', 'ip', 'sport', '67', '0xffff'],
+            ['match', 'ip', 'protocol', '17', '0xff', 'match', 'ip', 'dport', '68', '0xffff'],
+            ['match', 'ip', 'protocol', '17', '0xff', 'match', 'ip', 'sport', '68', '0xffff'],
+        ]
+        for expr in v4_matches:
+            self._run_tc([
+                'filter', 'add', 'dev', interface,
+                'protocol', 'ip', 'parent', '1:', 'prio', '1',
+                'u32', *expr, 'flowid', '1:999',
+            ])
+
+        v6_matches = [
+            ['match', 'ip6', 'protocol', '58', '0xff'],
+            ['match', 'ip6', 'protocol', '17', '0xff', 'match', 'ip6', 'dport', '53', '0xffff'],
+            ['match', 'ip6', 'protocol', '17', '0xff', 'match', 'ip6', 'sport', '53', '0xffff'],
+            ['match', 'ip6', 'protocol', '6', '0xff', 'match', 'ip6', 'dport', '53', '0xffff'],
+            ['match', 'ip6', 'protocol', '6', '0xff', 'match', 'ip6', 'sport', '53', '0xffff'],
+        ]
+        for expr in v6_matches:
+            self._run_tc([
+                'filter', 'add', 'dev', interface,
+                'protocol', 'ipv6', 'parent', '1:', 'prio', '2',
+                'u32', *expr, 'flowid', '1:999',
+            ])
 
     def _delete_class_and_filters(self, interface: str, class_id: int):
         # Delete all u32 filters at this priority (best effort)
@@ -214,6 +286,7 @@ class TrafficControlManager:
             if not iface_allocs:
                 self._allocations.pop(interface, None)
                 self._next_id.pop(interface, None)
+                self._exempt_installed.discard(interface)
                 self._run_tc(['qdisc', 'del', 'dev', interface, 'root'])
 
 
@@ -235,6 +308,7 @@ class BandwidthLimiter(ElmoDivert):
         router_mac: str = None,
         my_mac: str = None,
         my_ip: str = None,
+        my_ipv6_addrs: list[str] = None,
         victim_ipv6_addrs: list[str] = None,
         gateway_ipv6_addrs: list[str] = None,
         download_kbps: int = 0,
@@ -252,6 +326,7 @@ class BandwidthLimiter(ElmoDivert):
             callback=None,
         )
         self.my_ip = my_ip
+        self.my_ipv6_addrs = {a for a in (my_ipv6_addrs or []) if a and a != '-'}
         self.download_kbps = max(0, int(download_kbps))
         self.upload_kbps = max(0, int(upload_kbps))
         self._dl_bucket = TokenBucket(self.download_kbps)
@@ -386,19 +461,33 @@ class BandwidthLimiter(ElmoDivert):
         my_mac = self.my_mac.upper()
         victim_mac = self.victim_mac.upper()
 
-        if eth_dst != my_mac:
+        if eth_dst != my_mac or eth_src == my_mac:
             return
 
         now = time.monotonic()
         pkt_len = len(pkt)
         is_v4 = pkt.haslayer(IP)
         ip_dst = pkt[IP].dst if is_v4 else pkt[IPv6].dst
+        is_exempt = _is_exempt_control_packet(pkt)
 
         # Upload: victim -> router (skip packets targeting this host itself)
         if eth_src == victim_mac:
             if not is_v4:
                 self._register_learned_ipv6(pkt[IPv6].src)
-            if self.my_ip and is_v4 and ip_dst == self.my_ip:
+            if (self.my_ip and is_v4 and ip_dst == self.my_ip) or (not is_v4 and ip_dst in self.my_ipv6_addrs):
+                return
+
+            # Always forward DNS, DoT, DHCP, ICMP, and ICMPv6 unthrottled so limiting never breaks DNS
+            if is_exempt:
+                fwd = pkt.copy()
+                fwd[Ether].src = self.my_mac
+                fwd[Ether].dst = self.router_mac
+                try:
+                    self._send_frame(fwd)
+                    self._stats['ul_fwd'] += 1
+                except Exception as e:
+                    print(f"[BandwidthLimiter] Upload exempt forward error: {e}")
+                self._maybe_log_stats(now)
                 return
 
             # Asymmetric MITM fallback: if direct download packets are not arriving
@@ -429,7 +518,9 @@ class BandwidthLimiter(ElmoDivert):
             self._maybe_log_stats(now)
             return
 
-        # Download: router/AP -> victim
+        # Download: router/AP -> victim (skip packets targeting this host itself)
+        if (self.my_ip and is_v4 and ip_dst == self.my_ip) or (not is_v4 and ip_dst in self.my_ipv6_addrs):
+            return
         matches_victim = (
             (is_v4 and _is_valid_ipv4(self.victim_ip) and ip_dst == self.victim_ip)
             or (not is_v4 and (ip_dst in self.victim_ipv6_addrs or ip_dst in self._learned_victim_v6))
@@ -437,7 +528,7 @@ class BandwidthLimiter(ElmoDivert):
         if not matches_victim:
             return
         self._last_dl_seen = now
-        if self._dl_bucket.consume(pkt_len):
+        if is_exempt or self._dl_bucket.consume(pkt_len):
             fwd = pkt.copy()
             fwd[Ether].src = self.my_mac
             fwd[Ether].dst = self.victim_mac
@@ -506,6 +597,12 @@ class BandwidthLimiter(ElmoDivert):
                     ElmoDivert.enable_ip_forwarding(self.interface)
                 else:
                     _ensure_forward_firewall_rule(self.interface, allow=True)
+                self._ipv6_spoof_enabled = ElmoDivert.is_ipv6_forwarding_enabled(self.interface)
+                if not self._ipv6_spoof_enabled:
+                    print(
+                        f"[BandwidthLimiter] IPv6 forwarding is not active on '{self.interface}'; "
+                        "skipping IPv6 NDP spoofing to avoid breaking IPv6 DNS."
+                    )
                 tc_manager.apply_limits(
                     self.interface,
                     self.victim_mac,
@@ -515,6 +612,7 @@ class BandwidthLimiter(ElmoDivert):
                     self.upload_kbps,
                 )
             else:
+                self._ipv6_spoof_enabled = True
                 self._forward_thread = threading.Thread(target=self._forward_worker, daemon=True)
                 self._forward_thread.start()
 
@@ -526,7 +624,7 @@ class BandwidthLimiter(ElmoDivert):
                 f"(DL={self.download_kbps} KB/s, UL={self.upload_kbps} KB/s)"
             )
 
-    def _stop_impl(self):
+    def _stop_impl(self, restore: bool = True):
         with self._state_lock:
             if not self._running:
                 return
@@ -543,12 +641,13 @@ class BandwidthLimiter(ElmoDivert):
         if IS_LINUX:
             tc_manager.remove_limits(self.interface, self.victim_mac)
 
-        self._restore_arp()
+        if restore:
+            self._restore_arp()
 
         with self._state_lock:
             self._running = False
         print(f"[BandwidthLimiter] Stopped for {self.victim_mac}.")
 
     @threaded
-    def stop(self):
-        self._stop_impl()
+    def stop(self, restore: bool = True):
+        self._stop_impl(restore=restore)

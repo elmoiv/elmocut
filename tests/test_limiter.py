@@ -60,6 +60,10 @@ def test_traffic_control_manager_apply_update_and_remove():
 
         joined = [' '.join(c) for c in calls]
         assert any('qdisc add dev wlp2s0 root handle 1: htb default 999' in s for s in joined)
+        assert any('prio 1 u32 match ip protocol 17 0xff match ip dport 53 0xffff flowid 1:999' in s for s in joined)
+        assert any('prio 1 u32 match ip protocol 1 0xff flowid 1:999' in s for s in joined)
+        assert any('prio 2 u32 match ip6 protocol 58 0xff flowid 1:999' in s for s in joined)
+        assert any('prio 2 u32 match ip6 protocol 17 0xff match ip6 dport 53 0xffff flowid 1:999' in s for s in joined)
         assert any('class replace dev wlp2s0 parent 1: classid 1:10 htb rate 800kbit ceil 800kbit' in s for s in joined)
         assert any('class replace dev wlp2s0 parent 1: classid 1:11 htb rate 400kbit ceil 400kbit' in s for s in joined)
         assert any('ip dst 192.168.1.20/32 flowid 1:10' in s for s in joined)
@@ -112,8 +116,8 @@ def test_bandwidth_limiter_windows_forward_and_drop():
         lim._forward_packet(dl_v6)
         assert len(sent) == 3
 
-        # Oversized packet exceeding bucket capacity is dropped
-        huge = Ether(src='AA:BB:CC:DD:EE:01', dst='84:C5:A6:3A:F7:14') / IP(src='8.8.8.8', dst='192.168.1.20') / UDP(sport=443) / Raw(load=b'A' * 6000)
+        # Oversized packet exceeding bucket capacity is dropped (explicit ports; Scapy UDP defaults to 53)
+        huge = Ether(src='AA:BB:CC:DD:EE:01', dst='84:C5:A6:3A:F7:14') / IP(src='8.8.8.8', dst='192.168.1.20') / UDP(sport=443, dport=55555) / Raw(load=b'A' * 6000)
         lim._forward_packet(huge)
         assert len(sent) == 3
 
@@ -185,8 +189,8 @@ def test_asymmetric_mitm_download_ack_pacing():
         assert len(sent) == 1
         assert lim._stats['ack_drop'] == 1
 
-        # Small QUIC ACK (UDP 443) is also paced
-        quic_ack = Ether(src='11:22:33:44:55:66', dst='84:C5:A6:3A:F7:14') / IP(src='192.168.1.20', dst='1.1.1.1') / UDP(dport=443) / Raw(load=b'q' * 40)
+        # Small QUIC ACK (UDP 443) is also paced (explicit sport; Scapy UDP defaults to 53)
+        quic_ack = Ether(src='11:22:33:44:55:66', dst='84:C5:A6:3A:F7:14') / IP(src='192.168.1.20', dst='1.1.1.1') / UDP(sport=55555, dport=443) / Raw(load=b'q' * 40)
         lim._forward_packet(quic_ack)
         assert len(sent) == 1
         assert lim._stats['ack_drop'] == 2
@@ -205,3 +209,60 @@ def test_asymmetric_mitm_download_ack_pacing():
         lim._forward_packet(tcp_ack)
         assert len(sent) == 6
         assert lim._stats['ack_drop'] == 2
+
+
+def test_windows_limiter_never_drops_dns_dot_dhcp_or_icmpv6_when_buckets_empty():
+    from scapy.all import ICMPv6ND_NS, TCP
+
+    lim = _make_limiter(download_kbps=1, upload_kbps=1)
+    lim._started_at = time.monotonic() - 5.0
+    lim._last_dl_seen = 0.0
+    # Exhaust both buckets completely
+    lim._ul_bucket.tokens = 0.0
+    lim._dl_bucket.tokens = 0.0
+
+    sent = []
+    with patch('networking.limiter.sendp', side_effect=lambda pkt, iface=None, verbose=0: sent.append(pkt)):
+        ul_dns_udp = Ether(src='11:22:33:44:55:66', dst='84:C5:A6:3A:F7:14') / IP(src='192.168.1.20', dst='8.8.8.8') / UDP(sport=51234, dport=53) / Raw(load=b'q' * 50)
+        ul_dns_tcp = Ether(src='11:22:33:44:55:66', dst='84:C5:A6:3A:F7:14') / IP(src='192.168.1.20', dst='8.8.8.8') / TCP(sport=51235, dport=53, flags='A')
+        ul_dot = Ether(src='11:22:33:44:55:66', dst='84:C5:A6:3A:F7:14') / IP(src='192.168.1.20', dst='1.1.1.1') / TCP(sport=51236, dport=853, flags='A')
+        ul_dhcp = Ether(src='11:22:33:44:55:66', dst='84:C5:A6:3A:F7:14') / IP(src='192.168.1.20', dst='192.168.1.1') / UDP(sport=68, dport=67) / Raw(load=b'd' * 40)
+        ul_icmpv6 = Ether(src='11:22:33:44:55:66', dst='84:C5:A6:3A:F7:14') / IPv6(src='2a02::20', dst='2a02::1') / ICMPv6ND_NS(tgt='2a02::1')
+        dl_dns_udp = Ether(src='AA:BB:CC:DD:EE:01', dst='84:C5:A6:3A:F7:14') / IP(src='8.8.8.8', dst='192.168.1.20') / UDP(sport=53, dport=51234) / Raw(load=b'a' * 120)
+        dl_dns_v6 = Ether(src='AA:BB:CC:DD:EE:01', dst='84:C5:A6:3A:F7:14') / IPv6(src='2606:4700::1', dst='2a02::20') / UDP(sport=53, dport=51234) / Raw(load=b'b' * 120)
+
+        for pkt in (ul_dns_udp, ul_dns_tcp, ul_dot, ul_dhcp, ul_icmpv6, dl_dns_udp, dl_dns_v6):
+            lim._forward_packet(pkt)
+
+        # All 7 exempt control/DNS packets MUST pass even with empty buckets
+        assert len(sent) == 7
+
+        # Regular data packet MUST still be dropped while buckets are empty
+        ul_data = Ether(src='11:22:33:44:55:66', dst='84:C5:A6:3A:F7:14') / IP(src='192.168.1.20', dst='93.184.216.34') / UDP(sport=55555, dport=443) / Raw(load=b'x' * 500)
+        lim._forward_packet(ul_data)
+        assert len(sent) == 7
+
+        # Packet addressed to host's own IPv6 address is NOT forwarded
+        lim.my_ipv6_addrs = {'2a02::5'}
+        to_my_v6 = Ether(src='11:22:33:44:55:66', dst='84:C5:A6:3A:F7:14') / IPv6(src='2a02::20', dst='2a02::5') / UDP(sport=55555, dport=53)
+        lim._forward_packet(to_my_v6)
+        assert len(sent) == 7
+
+        # Self-originated frame is NOT forwarded
+        from_me = Ether(src='84:C5:A6:3A:F7:14', dst='84:C5:A6:3A:F7:14') / IP(src='192.168.1.5', dst='192.168.1.20') / UDP(sport=53, dport=51234)
+        lim._forward_packet(from_me)
+        assert len(sent) == 7
+
+
+def test_bandwidth_limiter_stop_without_restore_skips_arp_restore():
+    lim = _make_limiter(download_kbps=100, upload_kbps=50)
+    with patch('networking.limiter.IS_LINUX', False), \
+         patch('networking.limiter.AsyncSniffer') as mock_sniffer, \
+         patch.object(lim, '_arp_spoof_worker'), \
+         patch.object(lim, '_restore_arp') as mock_restore:
+        mock_sniffer.return_value.start.return_value = None
+        mock_sniffer.return_value.stop.return_value = None
+        lim.start()
+        t = lim.stop(restore=False)
+        t.join(timeout=3)
+        mock_restore.assert_not_called()

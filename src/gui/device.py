@@ -201,6 +201,7 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         self.tableUrlWatch.setColumnCount(3)
         self.tableUrlWatch.verticalHeader().setVisible(False)
         self.tableUrlWatch.setHorizontalHeaderLabels(["Timestamp", "Protocol", "Hostname"])
+        self.tableUrlWatch.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
         self.tableUrlWatch.horizontalHeader().setStretchLastSection(True)
         self.tableUrlWatch.cellClicked.connect(self.copy_url_cell)
         install_table_copy(self.tableUrlWatch)
@@ -562,8 +563,11 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
         self.tableUrlWatch.insertRow(0)
-        self.tableUrlWatch.setItem(0, 0, QTableWidgetItem(now))
+        ts_item = QTableWidgetItem(now)
+        ts_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.tableUrlWatch.setItem(0, 0, ts_item)
         proto_item = QTableWidgetItem(proto_str)
+        proto_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         color = self._protocol_color(proto_str)
         if color is not None:
             proto_item.setForeground(color)
@@ -574,7 +578,9 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
             font.setBold(True)
             proto_item.setFont(font)
         self.tableUrlWatch.setItem(0, 1, proto_item)
-        self.tableUrlWatch.setItem(0, 2, QTableWidgetItem(host_str))
+        host_item = QTableWidgetItem(host_str)
+        host_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.tableUrlWatch.setItem(0, 2, host_item)
 
         self.tableUrlWatch.setColumnWidth(0, 155)
         self.tableUrlWatch.setColumnWidth(1, 145)
@@ -611,7 +617,8 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         self.btnStopWatch.setEnabled(False)
         if self.device and self.device.mac in self.elmocut.watched_devices:
             divert = self.elmocut.watched_devices[self.device.mac]
-            divert.stop()
+            still_throttled = self.device.mac in self.elmocut.throttled_devices
+            divert.stop(restore=not still_throttled)
             del self.elmocut.watched_devices[self.device.mac]
             self.elmocut.showDevices()
 
@@ -715,6 +722,7 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
             router_mac=self.elmocut.scanner.router_mac,
             my_mac=self.elmocut.scanner.my_mac,
             my_ip=self.elmocut.scanner.my_ip,
+            my_ipv6_addrs=getattr(self.elmocut.scanner, 'my_ipv6_addrs', []),
             interface=self.elmocut.scanner.iface.name,
             victim_ipv6_addrs=self.device.ipv6_addrs,
             gateway_ipv6_addrs=self.elmocut.scanner.router_ipv6_addrs,
@@ -745,7 +753,8 @@ class DeviceWindow(QMainWindow, Ui_MainWindow):
         self.btnStopThrottle.setEnabled(False)
         if self.device and self.device.mac in self.elmocut.throttled_devices:
             limiter = self.elmocut.throttled_devices.pop(self.device.mac)
-            limiter.stop()
+            still_watched = self.device.mac in self.elmocut.watched_devices
+            limiter.stop(restore=not still_watched)
             self.btnStartThrottle.setText("Limit")
             self.lblThrottleStatus.setText("Not limited")
             self.elmocut.showDevices()

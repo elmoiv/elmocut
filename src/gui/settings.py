@@ -67,10 +67,17 @@ class Settings(QMainWindow, Ui_MainWindow):
         )
         self.gridLayout_3.addWidget(self.chkAutoKillNew, 4, 0, 1, 2)
 
-        self.groupBox_3.setMinimumSize(0, 166)
-        self.setMinimumSize(self.width(), self.height() + 56)
-        self.setMaximumSize(self.width(), self.height() + 56)
-        self.resize(self.width(), self.height() + 56)
+        self.chkAutoResize = QCheckBox('Auto-resize scan table columns', parent=self.groupBox_3)
+        self.chkAutoResize.setFont(chk_font)
+        self.chkAutoResize.setToolTip(
+            'Automatically fit scan table columns to the window width when resizing or scanning.'
+        )
+        self.gridLayout_3.addWidget(self.chkAutoResize, 5, 0, 1, 2)
+
+        self.groupBox_3.setMinimumSize(0, 194)
+        self.setMinimumSize(self.width(), self.height() + 84)
+        self.setMaximumSize(self.width(), self.height() + 84)
+        self.resize(self.width(), self.height() + 84)
         self.setFixedSize(self.size())
 
         if IS_LINUX:
@@ -103,6 +110,7 @@ class Settings(QMainWindow, Ui_MainWindow):
         is_ip_forward = self.chkIpForwarding.isChecked()
         hide_suffix   = self.chkHideDnsSuffix.isChecked()
         auto_kill_new = self.chkAutoKillNew.isChecked()
+        auto_resize   = self.chkAutoResize.isChecked()
 
         exe_path = _get_autostart_command()
         if is_autostart:
@@ -133,6 +141,7 @@ class Settings(QMainWindow, Ui_MainWindow):
             hide_suffix,
             sorted(self.elmocut.whitelist),
             auto_kill_new,
+            auto_resize,
         ])
 
         old_iface = self.elmocut.scanner.iface.name
@@ -307,6 +316,8 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.elmocut.hide_dns_suffix = s.get('hide_dns_suffix', True)
         self.elmocut.whitelist = {m.upper() for m in s.get('whitelist', []) if m}
         self.elmocut.auto_kill_new = bool(s.get('auto_kill_new', False))
+        self.elmocut.auto_resize = bool(s.get('auto_resize', True))
+        self.elmocut.apply_table_auto_resize()
         max_hosts = max(1, self.elmocut.scanner.get_max_host_count())
         cnt = s['count']
         if cnt <= 0 or cnt >= max_hosts or (cnt in (254, 255) and max_hosts > 255):
@@ -335,6 +346,7 @@ class Settings(QMainWindow, Ui_MainWindow):
         self.chkAutoupdate.setChecked(s['autoupdate'])
         self.chkHideDnsSuffix.setChecked(s.get('hide_dns_suffix', True))
         self.chkAutoKillNew.setChecked(bool(s.get('auto_kill_new', False)))
+        self.chkAutoResize.setChecked(bool(s.get('auto_resize', True)))
         self._sync_count_limits(s['count'])
         self.spinThreads.setValue(s['threads'])
         self.sliderThreads.setValue(s['threads'])
