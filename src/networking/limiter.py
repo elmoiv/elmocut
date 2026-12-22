@@ -191,12 +191,15 @@ class TrafficControlManager:
             ])
 
     def _delete_class_and_filters(self, interface: str, class_id: int):
-        # Delete all u32 filters at this priority (best effort)
-        for proto in ('ip', 'ipv6'):
-            self._run_tc([
-                'filter', 'del', 'dev', interface,
-                'protocol', proto, 'parent', '1:', 'prio', str(class_id),
-            ], ignore_errors=True)
+        # Delete all u32 filters at this priority (distinct prios for ip vs ipv6)
+        self._run_tc([
+            'filter', 'del', 'dev', interface,
+            'protocol', 'ip', 'parent', '1:', 'prio', str(class_id * 2),
+        ], ignore_errors=True)
+        self._run_tc([
+            'filter', 'del', 'dev', interface,
+            'protocol', 'ipv6', 'parent', '1:', 'prio', str(class_id * 2 + 1),
+        ], ignore_errors=True)
         self._run_tc([
             'class', 'del', 'dev', interface,
             'parent', '1:', 'classid', f'1:{class_id}',
@@ -223,10 +226,12 @@ class TrafficControlManager:
             'parent', f'1:{class_id}', 'handle', f'{class_id}:', 'sfq', 'perturb', '10',
         ])
         match_dir = 'dst' if direction == 'download' else 'src'
+        prio_v4 = str(class_id * 2)
+        prio_v6 = str(class_id * 2 + 1)
         if _is_valid_ipv4(victim_ip):
             self._run_tc([
                 'filter', 'add', 'dev', interface,
-                'protocol', 'ip', 'parent', '1:', 'prio', str(class_id),
+                'protocol', 'ip', 'parent', '1:', 'prio', prio_v4,
                 'u32', 'match', 'ip', match_dir, f'{victim_ip}/32',
                 'flowid', f'1:{class_id}',
             ])
@@ -234,19 +239,24 @@ class TrafficControlManager:
             if v6 and v6 != '-':
                 self._run_tc([
                     'filter', 'add', 'dev', interface,
-                    'protocol', 'ipv6', 'parent', '1:', 'prio', str(class_id),
+                    'protocol', 'ipv6', 'parent', '1:', 'prio', prio_v6,
                     'u32', 'match', 'ip6', match_dir, f'{v6}/128',
                     'flowid', f'1:{class_id}',
                 ])
         if direction == 'download' and victim_mac:
             mac_lower = victim_mac.lower()
-            for proto in ('ip', 'ipv6'):
-                self._run_tc([
-                    'filter', 'add', 'dev', interface,
-                    'protocol', proto, 'parent', '1:', 'prio', str(class_id),
-                    'u32', 'match', 'ether', 'dst', mac_lower,
-                    'flowid', f'1:{class_id}',
-                ])
+            self._run_tc([
+                'filter', 'add', 'dev', interface,
+                'protocol', 'ip', 'parent', '1:', 'prio', prio_v4,
+                'u32', 'match', 'ether', 'dst', mac_lower,
+                'flowid', f'1:{class_id}',
+            ])
+            self._run_tc([
+                'filter', 'add', 'dev', interface,
+                'protocol', 'ipv6', 'parent', '1:', 'prio', prio_v6,
+                'u32', 'match', 'ether', 'dst', mac_lower,
+                'flowid', f'1:{class_id}',
+            ])
 
     def apply_limits(
         self,
@@ -349,7 +359,7 @@ class TrafficControlManager:
             if _is_valid_ipv4(victim_ip):
                 self._run_tc([
                     'filter', 'add', 'dev', interface,
-                    'protocol', 'ip', 'parent', '1:', 'prio', str(ack_id),
+                    'protocol', 'ip', 'parent', '1:', 'prio', str(ack_id * 2),
                     'u32', 'match', 'ip', 'src', f'{victim_ip}/32',
                     'match', 'u16', '0x0000', '0xff80', 'at', '2',
                     'flowid', f'1:{ack_id}',
@@ -358,7 +368,7 @@ class TrafficControlManager:
                 if v6 and v6 != '-':
                     self._run_tc([
                         'filter', 'add', 'dev', interface,
-                        'protocol', 'ipv6', 'parent', '1:', 'prio', str(ack_id),
+                        'protocol', 'ipv6', 'parent', '1:', 'prio', str(ack_id * 2 + 1),
                         'u32', 'match', 'ip6', 'src', f'{v6}/128',
                         'match', 'u16', '0x0000', '0xff80', 'at', '4',
                         'flowid', f'1:{ack_id}',
