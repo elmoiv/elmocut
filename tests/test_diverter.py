@@ -486,14 +486,18 @@ def test_ipv6_ndp_spoof_skipped_when_ipv6_forwarding_inactive_and_stop_restore_f
     d._build_arp_packets()
     assert len(d._ndp_packets) == 4
 
-    # start() detects is_ipv6_forwarding_enabled() == False and sets flag False
-    with patch.object(ElmoDivert, 'is_ip_forwarding_enabled', return_value=True), \
+    # start() attempts enable_ip_forwarding() on Linux when IPv4 is on but IPv6 is off,
+    # and still sets _ipv6_spoof_enabled=False if IPv6 remains inactive afterwards
+    with patch('networking.diverter.IS_LINUX', True), \
+         patch.object(ElmoDivert, 'is_ip_forwarding_enabled', return_value=True), \
          patch.object(ElmoDivert, 'is_ipv6_forwarding_enabled', return_value=False), \
+         patch.object(ElmoDivert, 'enable_ip_forwarding') as mock_enable, \
          patch('networking.diverter._ensure_forward_firewall_rule'), \
          patch.object(d, '_arp_spoof_worker'), \
          patch.object(d, '_capture_worker'), \
          patch.object(d, '_restore_arp') as mock_restore:
         d.start()
+        mock_enable.assert_called_once_with('wlp2s0')
         assert d._ipv6_spoof_enabled is False
         # stop(restore=False) must NOT call _restore_arp()
         t = d.stop(restore=False)

@@ -68,6 +68,8 @@ def test_traffic_control_manager_apply_update_and_remove():
         assert any('class replace dev wlp2s0 parent 1: classid 1:11 htb rate 400kbit ceil 400kbit' in s for s in joined)
         assert any('ip dst 192.168.1.20/32 flowid 1:10' in s for s in joined)
         assert any('ip6 dst 2a02::20/128 flowid 1:10' in s for s in joined)
+        assert any('protocol ip parent 1: prio 10 u32 match ether dst 11:22:33:44:55:66 flowid 1:10' in s for s in joined)
+        assert any('protocol ipv6 parent 1: prio 10 u32 match ether dst 11:22:33:44:55:66 flowid 1:10' in s for s in joined)
         assert any('ip src 192.168.1.20/32 flowid 1:11' in s for s in joined)
         assert any('ip6 src 2a02::20/128 flowid 1:11' in s for s in joined)
 

@@ -208,6 +208,7 @@ class TrafficControlManager:
         victim_ip: str,
         victim_ipv6_addrs: list[str],
         direction: str,
+        victim_mac: str = None,
     ):
         rate_kbit = max(8, int(round(rate_kbps * 8)))
         self._run_tc([
@@ -233,6 +234,15 @@ class TrafficControlManager:
                     'filter', 'add', 'dev', interface,
                     'protocol', 'ipv6', 'parent', '1:', 'prio', str(class_id),
                     'u32', 'match', 'ip6', match_dir, f'{v6}/128',
+                    'flowid', f'1:{class_id}',
+                ])
+        if direction == 'download' and victim_mac:
+            mac_lower = victim_mac.lower()
+            for proto in ('ip', 'ipv6'):
+                self._run_tc([
+                    'filter', 'add', 'dev', interface,
+                    'protocol', proto, 'parent', '1:', 'prio', str(class_id),
+                    'u32', 'match', 'ether', 'dst', mac_lower,
                     'flowid', f'1:{class_id}',
                 ])
 
@@ -263,11 +273,13 @@ class TrafficControlManager:
 
             if download_kbps > 0:
                 self._add_direction_limit(
-                    interface, dl_id, download_kbps, victim_ip, victim_ipv6_addrs, 'download'
+                    interface, dl_id, download_kbps, victim_ip, victim_ipv6_addrs, 'download',
+                    victim_mac=norm_mac.lower(),
                 )
             if upload_kbps > 0:
                 self._add_direction_limit(
-                    interface, ul_id, upload_kbps, victim_ip, victim_ipv6_addrs, 'upload'
+                    interface, ul_id, upload_kbps, victim_ip, victim_ipv6_addrs, 'upload',
+                    victim_mac=norm_mac.lower(),
                 )
         return True
 
@@ -593,7 +605,7 @@ class BandwidthLimiter(ElmoDivert):
             self._ul_bucket = TokenBucket(self.upload_kbps)
 
             if IS_LINUX:
-                if not ElmoDivert.is_ip_forwarding_enabled(self.interface):
+                if not ElmoDivert.is_ip_forwarding_enabled(self.interface) or not ElmoDivert.is_ipv6_forwarding_enabled(self.interface):
                     ElmoDivert.enable_ip_forwarding(self.interface)
                 else:
                     _ensure_forward_firewall_rule(self.interface, allow=True)

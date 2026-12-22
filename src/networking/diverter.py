@@ -882,7 +882,9 @@ class ElmoDivert:
                 return
 
             self._stop_event.clear()
-            if not ElmoDivert.is_ip_forwarding_enabled(self.interface):
+            if not ElmoDivert.is_ip_forwarding_enabled(self.interface) or (
+                IS_LINUX and not ElmoDivert.is_ipv6_forwarding_enabled(self.interface)
+            ):
                 ElmoDivert.enable_ip_forwarding(self.interface)
             else:
                 # Always ensure temporary firewall FORWARD rule is present even if forwarding was already on
